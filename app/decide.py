@@ -89,10 +89,14 @@ def ask(m,rep,me,q):
     R=Round(m,rep,me); r,t=R.r,q['t']; i=R.ix(t); f=R.F[me]; now,old=R.seen(t); mates=[R.person(p,t) for p in R.mates if p!=me and R.alive(p,t)]; u=R.util(me,t); pl=bool(r['plant'] and t>=r['plant'])
     who=next((p for p in R.mates if R.alive(p,t) and R.F[p]['f'][i]&8),None) if R.side=='T' and not pl else None; ours=set(R.mates); eyes=[R.pos(p,t) for p in R.mates if R.alive(p,t)]
     near=lambda z:any(math.dist(z['p'],e)*UNIT<=25 for e in eyes)
+    on=lambda k:[z for z in rep[k] if z['t0']<=t<=z['t1'] and (z['a'] in ours or near(z))]
+    def spot_of(z,ty):   # 落点名字取这个人在它生效前最近扔的那一颗
+        e=[e for e in r['ev'] if e['k']=='nade' and e['a']==z['a'] and e['type'] in ty and e['t']<=z['t0']+S]
+        return dict(zone=(e[-1].get('zone') if e else '') or '未知区域',ago=round((t-z['t0'])/S))
     b=r['before'] if R.my==0 else r['before'][::-1]; spot=next((x['pos'] for x in rep['bomb'] if x['e']=='finish_plant' and x['pos']),None) if pl else None
     return dict(id=q['id'],r=r['n'],t=t,clock=R.clock(t),side=R.side,score=b,alive=[len(mates)+1,sum(R.alive(p,t) for p in R.foes)],planted=pl,site=r['site'] if pl else None,bomb=spot,left=max(0,round(40-(t-r['plant'])/S)) if pl else None,carrier=who,
       me=dict(R.person(me,t),armor=f['ar'][i],helm=bool(f['f'][i]&64),kit=bool(f['f'][i]&32),blind=bool(f['f'][i]&1),money=f['m'][i],util=u),mates=sorted(mates,key=lambda x:x['dist']),now=[{k:v for k,v in x.items() if k not in('hp','a')} for x in now],old=old,
-      smokes=[z['p'] for z in rep['smokes'] if z['t0']<=t<=z['t1'] and (z['a'] in ours or near(z))],fires=[z['p'] for z in rep['fires'] if z['t0']<=t<=z['t1'] and (z['a'] in ours or near(z))],
+      smokes=[z['p'] for z in on('smokes')],fires=[z['p'] for z in on('fires')],smoke_at=[spot_of(z,('smoke',)) for z in on('smokes')],fire_at=[spot_of(z,('molotov','incendiary')) for z in on('fires')],
       feed=[dict(a=k['a'],v=k['v'],w=k['w'],ago=round((t-k['t'])/S)) for k in m['kills'] if k['r']==r['n'] and k['t']<=t][-5:],sight=bool(rep.get('see')),options=opts(R.side,pl,sum(u),len(mates),'包点' in R.place(me,t)))
 def reveal(m,rep,me,q):
     """答案：当时敌人真正在哪、你实际做了什么、结果怎样"""

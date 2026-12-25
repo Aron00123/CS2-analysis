@@ -256,6 +256,7 @@ def decset(mid,pid,m,i,st):
     k=(mid,pid,(mdir(mid)/'analysis.json').stat().st_mtime)
     if k not in DEC: DEC[k]=decide.pick(m,i,rd)
     return DEC[k],rd
+DRUN=set()   # 正在讲解的题，免得重复花钱
 async def decisions(q):
     mid=q.path_params['id']; b=await q.json() if q.method=='POST' else {}; pid=str(b.get('player') or q.query_params.get('player','')); m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None; c=cfg()
     if i is None: return bad('找不到这名玩家',404)
@@ -263,7 +264,9 @@ async def decisions(q):
     def full(x):
         rep=rd(x['r']); a=(st.get('ans') or {}).get(x['id']); o=decide.ask(m,rep,i,x)
         if a:
-            z=llm.Book(m,i); w=json.loads(json.dumps(a.get('ai'))) if a.get('ai') else None; o['answer']=dict(choice=a.get('choice'),text=a.get('text'),ai=z.names(w) if w else None); o['reveal']=decide.reveal(m,rep,i,x)
+            z=llm.Book(m,i); w=json.loads(json.dumps(a.get('ai'))) if a.get('ai') else None
+            if w: z.doubts(w); z.foresight(w,o)   # 旧讲解也补查一遍
+            o['answer']=dict(choice=a.get('choice'),text=a.get('text'),ai=z.names(w) if w else None); o['reveal']=decide.reveal(m,rep,i,x)
         return o
     if q.method=='GET': return ok(dict(items=await asyncio.to_thread(lambda:[full(x) for x in L])))
     x=next((x for x in L if x['id']==b.get('id')),None)
@@ -271,10 +274,14 @@ async def decisions(q):
     qs=decide.ask(m,rd(x['r']),i,x); had=(st.get('ans') or {}).get(x['id'])
     if b.get('ai'):   # 请 AI 讲解，要先答过
         if not had: return bad('先回答，再看讲解')
+        if had.get('ai') and not b.get('redo'): return ok(full(x))
         if not c['api_key']: return bad('还没有填 API 密钥，请先到「设置」里填写')
-        tmp={}
+        tmp={}; dk=(mid,pid,x['id'])
+        if dk in DRUN: return bad('这道题正在讲解，请稍等')
+        DRUN.add(dk)
         try: new=dict(had,ai=await llm.run_decide(c,m,i,tmp,qs,had,decide.reveal(m,rd(x['r']),i,x)))
         except llm.LLMError as e: return bad(str(e))
+        finally: DRUN.discard(dk)
     else:
         if had: return bad('这道题已经答过了')
         ch=str(b.get('choice') or ''); tx=str(b.get('text') or '').strip()[:300]; tmp={}

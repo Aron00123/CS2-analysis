@@ -64,6 +64,10 @@ def quiz(f,m,me):
         ok={b for a,b,t0,t1,_ in rep['see'] if a in R.mates and t0<=x['t'] and t1>=x['t']-640}   # 当时 10 秒内真被我方看见过的
         if {p['p'] for p in q['now']+q['old']}-ok: bad.append('泄露看不见的敌人')
         if any('hp' in p for p in q['now']+q['old']): bad.append('泄露敌人血量')
+        if len(q['smoke_at'])!=len(q['smokes']) or len(q['fire_at'])!=len(q['fires']) or any(z['ago']<0 or z['zone']=='未知区域' for z in q['smoke_at']+q['fire_at']): bad.append('烟火落点或时间不对')
+        w=decide.reveal(m,rep,me,x); T=llm.decide_text(llm.Book(m,me),q,{'choice':'','text':''},w).split('\n# '); K=T[0]
+        if not T[1].startswith('玩家当时不知道的') or {f'P{n}' for n in re.findall(r'(?<![A-Za-z0-9])P(10|[1-9])(?!\d)',K)}&{llm.Book(m,me).c(p['p']) for p in w['truth'] if p['p'] not in {z['p'] for z in q['now']+q['old']}}: bad.append('给 AI 的“当时知道的”里有当时看不见的敌人')
+        if any((z['hp']<=35)!=(f"{z['hp']} 血（残血）" in K) for z in q['mates']) and any(z['hp']<=35 for z in q['mates']): bad.append('残血队友没写明')
         if any(k['ago']<0 for k in q['feed']) or q['alive'][1]!=sum(R.alive(p,x['t']) for p in R.foes): bad.append('时间或人数不对')
         if not 2<=len(q['options'])<=4: bad.append('选项数不对')
         if not decide.reveal(m,rep,me,x)['truth']: bad.append('没有揭晓敌人位置')
@@ -97,6 +101,11 @@ async def flow(f,m,me):
     async for x in llm.chat(CFG,m,me,st,[],'我该怎么打',{}): last=x
     t('追问标出不存在的编号',last.get('done') and 'R99-1' in last['bad'] and not any(any(e['id']==i for r in m['rounds'] for e in r['ev']) for i in last['bad']),last); L=audit_ai.audit(m,me,st); t('检查脚本能跑并抓到编造',any(k=='数字' for k,_,_ in L))
     L,rd=quiz(f,m,me); x=L[0]; o=await llm.run_decide(CFG,m,me,{},decide.ask(m,rd(x['r']),me,x),{'choice':'','text':'先等等'},decide.reveal(m,rd(x['r']),me,x)); t('决策讲解能跑、丢掉编的选项和编号',all(z['k']!='编的' for z in o['options']) and o['check']=='weak' and 'R99-9' not in o['evidence'],o)
+    bk=llm.Book(m,me); x0=x
+    d1=lambda q,**k:(bk.foresight(k,q),k.get('fact_note',''))[1]; qs=decide.ask(m,rd(x0['r']),me,x0); kn={z['p'] for z in qs['now']+qs['old']}|{z for k in qs['feed'] for z in(k['a'],k['v'])}; hid=next((z['p'] for z in decide.reveal(m,rd(x0['r']),me,x0)['truth'] if z['p'] not in kn),None); lt=next(i for r in m['rounds'] if r['n']==x0['r'] for i in [e['id'] for e in r['ev'] if e['t']>x0['t']])
+    t('讲解用了后来的事会标出，只写进结果不误报','之后才发生' in d1(qs,why=[f'你杀了他（{lt}）']) and '之后才发生' in d1(qs,why=['像实际那样被打死']) and not d1(qs,why=['人数占优，烟能挡一条线，没有实际效果'],yours=f'你实际被打死（{lt}）',unknown='后来有人绕过来'))
+    if hid is not None: t('讲解提到当时没发现的敌人会标出','还没发现' in d1(qs,why=['架住'],how=f'先打 {bk.c(hid)}') and not d1(qs,why=['架住'],unknown=f'{bk.c(hid)} 在包点'))
+    if qs['mates']: z=json.loads(json.dumps(qs)); z['mates'][0]['hp']=20; c=bk.c(z['mates'][0]['p']); t('让残血队友补枪又不说血量会标出','只剩 20 血' in d1(z,why=[f'{c} 能补枪']) and not d1(z,why=[f'{c} 残血，补枪不可靠']))
     old=json.loads(json.dumps(m)); [old.pop(k,None) for k in('verdict','blunders','highlights')]; b=llm.Book(old,me); t('旧比赛缺字段不报错',b.duties()=='' and bool(b.me_stats()))
 def main():
     fs=sorted((ROOT/'data'/'matches').glob('*/analysis.json'))

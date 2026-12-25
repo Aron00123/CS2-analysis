@@ -1,10 +1,10 @@
 """检查真实的 AI 输出（data/matches/*/ai_*.json）：依据、数字、空话、职责说法。只读，不改任何文件，也不碰 config.json。
 用法（在工具自己的 .venv 里运行）：python dev/audit_ai.py [data/matches 的路径]
 列出来的是“值得人看一眼的地方”，不等于一定错。"""
-import sys, json, re, copy
+import sys, json, re, copy, gzip
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent; sys.path.insert(0,str(ROOT/'app'))
-import llm
+import llm, decide
 EMPTY=re.compile(r'提高枪法|提升枪法|加强(?:沟通|配合|练习|意识)|多(?:沟通|练习|练枪|注意)|注意(?:站位|配合|走位|时机)|提升意识|保持(?:冷静|专注|稳定)|合理(?:使用|利用|分配)|更加?谨慎')
 ROLE=('突破位','潜伏位','狙击位','道具位','跟进补枪位')
 def walk(x,path=''):
@@ -13,16 +13,22 @@ def walk(x,path=''):
         for k,v in x.items(): yield from walk(v,f'{path}.{k}' if path else k)
     elif isinstance(x,list):
         for i,v in enumerate(x): yield from walk(v,f'{path}[{i}]')
-def audit(m,me,st):
+def audit(m,me,st,folder=None):
     """返回 [(类别, 位置, 说明)]"""
     bk=llm.Book(m,me); L=[]; R={v['p']:{(q or {}).get('role') for q in (v.get('pos') or {}).values()} for v in m.get('verdict') or []}
     full=bk.head()+'\n'+bk.me_stats()+'\n'+bk.duties()+'\n'.join(bk.round(r) for r in m['rounds'])
     parts=[(f'第 {n} 回合',copy.deepcopy(o),int(n),bk.head()+bk.duties()+bk.round(m['rounds'][int(n)-1])) for n,o in (st.get('rounds') or {}).items()]
     if st.get('match'): parts.append(('整场',copy.deepcopy(st['match']),None,full+'\n'.join(str(x['v']) for x in llm.MT.options(m,me))))
     if st.get('verdict') and m.get('verdict'): parts.append(('功过',copy.deepcopy(st['verdict']),None,llm.verdict_text(bk)))
+    Q={x['id']:x for x in (st.get('decide') or {}).get('list') or []}; dq={}
+    for i,a in ((st.get('decide') or {}).get('ans') or {}).items():   # 决策题讲解
+        if i not in Q or not a.get('ai') or not folder: continue
+        rep=json.loads(gzip.decompress((folder/'replay'/f"{Q[i]['r']}.json.gz").read_bytes())); q=decide.ask(m,rep,me,Q[i]); w=f"决策题 第 {q['r']} 回合"; dq[w]=q
+        parts.append((w,copy.deepcopy(a['ai']),q['r'],bk.duties(bk.side(m['rounds'][q['r']-1]))+llm.decide_text(bk,q,a,decide.reveal(m,rep,me,Q[i]))))
     for name,o,rn,facts in parts:
         bk.check(o,rn,facts)
         if name=='功过': bk.judge(o)
+        if name in dq: bk.foresight(o,dq[name])
         for p,x in walk(o):
             w=f'{name} {p}'.strip()
             if x.get('check')=='weak': L.append(('依据',w,x['check_note']))
@@ -39,8 +45,8 @@ def main():
     d=Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'data'/'matches'; n=0
     for f in sorted(d.glob('*/ai_*.json')):
         m=json.loads((f.parent/'analysis.json').read_text(encoding='utf-8')); st=json.loads(f.read_text(encoding='utf-8')); me=next((i for i,p in enumerate(m['players']) if p['id']==f.stem[3:]),None)
-        if me is None or not any(st.get(k) for k in('rounds','match','verdict')): continue
-        n+=1; L=audit(m,me,st); print(f"\n{f.parent.name}/{f.name}（{m['mapzh']}）：{len(L)} 处")
+        if me is None or not any(st.get(k) for k in('rounds','match','verdict','decide')): continue
+        n+=1; L=audit(m,me,st,f.parent); print(f"\n{f.parent.name}/{f.name}（{m['mapzh']}）：{len(L)} 处")
         for k in('依据','数字','说法','空话','职责'):
             x=[z for z in L if z[0]==k]; print(f'  {k} {len(x)} 处'); [print(f'    {a}：{b}') for _,a,b in x[:15]]
             if len(x)>15: print(f'    另有 {len(x)-15} 处')

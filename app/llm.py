@@ -280,6 +280,25 @@ class Book:
                     g=few(q)
                     if g and re.search(('防守' if sd=='CT' else 'T 方|进攻')+r'[^，。；]{0,6}只',t): N.append(f'这一项只有 {g} 个回合，看不出好坏')
             if N: x['fact_note']='；'.join(dict.fromkeys('；'.join(N).split('；')))
+    def foresight(s,o,q):
+        """决策讲解：推荐理由、选项评价和做法里，用了出题那一刻还不知道的事就标出来"""
+        if not isinstance(o,dict): return
+        ops=[x for x in o.get('options') or [] if isinstance(x,dict)]; why='。'.join([str(x) for x in o.get('why') or []]+[str(x.get('text') or '') for x in ops]); allt=why+'。'+str(o.get('how') or ''); N=[]; late=[]
+        late+=[i for i in re.findall(r'R\d+-\d+',why) if i in s.ev and s.ev[i]['t']>q['t']]
+        if q['planted']:
+            late+=[f'下包后 {n} 秒' for n in re.findall(r'(?<!到)下包后 ?(\d+) ?秒',why) if int(n)>round((q['t']-s.plant(q['r']))/64)+1]
+        else:
+            a,b=q['clock'].split(':') if ':' in q['clock'] else (0,0)
+            late+=[f'{x}:{y}' for x,y in re.findall(r'(?<![\d:到])([01]):([0-5]\d)(?!\d)',why) if int(x)*60+int(y)<int(a)*60+int(b) and [int(x),int(y)]!=list(q['score'])]
+        if late: N.append(f"推荐理由用了出题之后才发生的事（{'、'.join(dict.fromkeys(late))}）")
+        elif re.search(r'像实际|实际(?:上)?你?(?:没|被|在|就|开|挪|死|阵亡)|后来(?!再)|确实[^，。；]{0,4}(?:击杀|杀|打死)',why): N.append('推荐理由用了出题之后才发生的事')
+        kn={x['p'] for x in q['now']+q['old']}|{x for k in q['feed'] for x in(k['a'],k['v'])}; my=s.P[s.me]['team']
+        un=[c for c in dict.fromkeys(re.findall(r'(?<![A-Za-z0-9])P(?:10|[1-9])(?!\d)',allt)) if c in s.idx and s.P[s.idx[c]]['team']!=my and s.idx[c] not in kn]
+        if un: N.append(f"提到了你们当时还没发现的敌人 {'、'.join(un)}")
+        low=[x for x in q['mates'] if x['hp']<=35 and any(re.search(re.escape(s.c(x['p']))+r'(?!\d)[^。；]{0,24}(?:补|架)',t) for t in allt.split('。'))]
+        if low and not re.search(r'残血|血量|\d+ ?血',allt): N.append('没提到 '+'、'.join(f"{s.c(x['p'])} 当时只剩 {x['hp']} 血" for x in low))
+        if N: o['fact_note']='；'.join(dict.fromkeys(([o['fact_note']] if o.get('fact_note') else [])+N))
+    def plant(s,n): return next((r['plant'] for r in s.m['rounds'] if r['n']==n),None) or 0
     def names(s,o):
         """把 P1 这类代号换回昵称"""
         def f(t): return re.sub(r' ?(?<![A-Za-z0-9])(P(?:10|[1-9]))(?!\d) ?',lambda m:('你' if s.idx[m[1]]==s.me else '「'+s.P[s.idx[m[1]]]['name']+'」') if m[1] in s.idx else m[0],t).replace('你（你）','你').replace('你(你)','你')
@@ -545,14 +564,20 @@ DECIDE_FMT="""上面是一道决策题。评价每个选项，输出 json，格�
 "options":[{"k":"选项 key","verdict":"合理、有风险、不合理 三选一","text":"为什么，50 字内"}],
 "yours":"点评玩家的回答，60 字内；他自己写了想法就针对想法说","how":"按推荐的打法，接下来 5 秒具体怎么做，写明点位和动作，80 字内",
 "unknown":"当时不可能知道、但影响结果的信息，没有就填空。上面已经给出的不要写进来，比如离爆炸还有几秒、队友手里拿着什么","evidence":["R1-2"]}
-评价选项只能用“当时知道的”，不能因为后来结果不好就倒推说选错。“后来发生的”只用来说明结果。options 要覆盖每个选项。evidence 从“后来发生的”事件里选。几种打法都说得通就直说，不要硬给标准答案。"""
+why、options、how 只能用“当时知道的”。不能提当时没见过的敌人，不能写出题之后的时间和击杀，也不能因为后来结果好或不好就倒推对错。先只看“当时知道的”把这三项写完，再看后面两段。
+“玩家当时不知道的”和“后来发生的”只能写进 yours 和 unknown。
+- 说队友能补枪、能架枪之前，先看他多少血、离你多远、手里拿着什么。残血的队友要写明，不能当成可靠的补枪。
+- 说交道具之前，先看烟和火已经落在哪、快没了没有。
+options 要覆盖每个选项。evidence 从“后来发生的”事件里选。几种打法都说得通就直说，不要硬给标准答案。"""
 def decide_text(bk,q,a,rv):
     c=bk.c; U=lambda u:f"闪{u[0]}烟{u[1]}雷{u[2]}火{u[3]}"; me=q['me']; r=bk.m['rounds'][q['r']-1]
     L=[f"# 当时知道的\n第 {q['r']} 回合 {q['clock']}，你是 {q['side']} 方，比分 我方 {q['score'][0]}:{q['score'][1]} 敌方，场上 我方 {q['alive'][0]} 对 {q['alive'][1]}"+(f"，包已经下在 {q['site'] or '?'} 点"+(f"，离爆炸约 {q['left']} 秒" if q.get('left') is not None else '') if q['planted'] else '，包还没下')+(f"，包在 {c(q['carrier'])} 身上" if q['carrier'] is not None else ''),
      f"你：{me['place']}，{me['hp']} 血，{'有' if me['armor'] else '无'}甲，手持 {me['gun']}，{U(me['util'])}"+('，正被闪白' if me.get('blind') else '')+('，有钳子' if me['kit'] else ''),
-     '队友：'+('；'.join(f"{c(x['p'])} 在{x['place']}，{x['hp']} 血，{x['gun']}，离你 {x['dist']} 米" for x in q['mates']) or '都阵亡了'),
+     '队友：'+('；'.join(f"{c(x['p'])} 在{x['place']}，{x['hp']} 血{'（残血）' if x['hp']<=35 else ''}，{x['gun']}，离你 {x['dist']} 米" for x in q['mates']) or '都阵亡了'),
      '正看得见的敌人：'+('；'.join(f"{c(x['p'])} 在{x['place']}，{x['gun']}" for x in q['now']) or '没有'),'10 秒内见过的敌人：'+('；'.join(f"{c(x['p'])} {x['ago']} 秒前在{x['place']}" for x in q['old']) or '没有'),
+     '当时的烟：'+('；'.join(f"{z['zone']}（已经起了 {z['ago']} 秒）" for z in q.get('smoke_at') or []) or '没有看到')+'。当时的火：'+('；'.join(f"{z['zone']}（已经烧了 {z['ago']} 秒）" for z in q.get('fire_at') or []) or '没有看到'),
      '选项：'+'；'.join(f"{o['k']}={o['t']}" for o in q['options']),'玩家选了：'+(next((o['t'] for o in q['options'] if o['k']==a.get('choice')),'没选'))+(f"；玩家的想法：{encode(bk,a['text'])}" if a.get('text') else ''),
+     '\n# 玩家当时不知道的','出题那一刻，敌人真正的位置：'+'；'.join(f"{c(x['p'])} 在{x['place']}，{x['hp']} 血，{x['gun']}，离你 {x['dist']} 米" for x in rv['truth']),
      '\n# 后来发生的',f"你当时实际：{' → '.join(x['place'] for x in rv['path'])}，挪动 {rv['moved']} 米，开了 {rv['shots']} 枪中 {rv['hits']} 枪{'，随后阵亡' if rv['died'] else ''}"]+[bk.event(bk.ev[i]) for i in rv['ev']]+[f"这回合{bk.res(r)}（{r['reason']}）"]
     return '\n'.join(L)
 async def run_decide(cfg,m,me,store,q,a,rv):
@@ -561,7 +586,7 @@ async def run_decide(cfg,m,me,store,q,a,rv):
         o=await ask_json(cfg,cfg['model_round'],[{'role':'system','content':sysmsg(bk)},{'role':'user','content':f"地图 {m['mapzh']}\n{bk.roster()}\n{facts}\n\n{DECIDE_FMT}"}],cl,use)
     K={x['k'] for x in q['options']}; s=lambda k:str(o.get(k) or ''); L=lambda k:o[k] if isinstance(o.get(k),list) else []
     out=dict(best=s('best') if s('best') in K else 'any',why=[str(x) for x in L('why')][:3],options=[dict(k=x['k'],verdict=next((v for v in('不合理','有风险','合理') if v in str(x.get('verdict'))),'有风险'),text=str(x.get('text',''))) for x in L('options') if isinstance(x,dict) and x.get('k') in K],yours=s('yours'),how=s('how'),unknown=s('unknown'),evidence=o.get('evidence') or [])
-    bk.check(out,q['r'],facts); return out
+    bk.check(out,q['r'],facts); bk.foresight(out,q); return out
 
 TREND_FMT="""下面是同一名玩家多场比赛的统计（按时间从早到晚）。输出 json：
 {"summary":"整体走势，120 字内","improving":["在变好的地方，引用数字"],"worse":["在变差或一直没改的地方，引用数字"],"focus":[{"title":"接下来重点练什么","why":"依据","plan":"一周怎么练，写明内容和量"}]}
