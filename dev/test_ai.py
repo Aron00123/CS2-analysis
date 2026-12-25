@@ -64,7 +64,7 @@ def quiz(f,m,me):
         ok={b for a,b,t0,t1,_ in rep['see'] if a in R.mates and t0<=x['t'] and t1>=x['t']-640}   # 当时 10 秒内真被我方看见过的
         if {p['p'] for p in q['now']+q['old']}-ok: bad.append('泄露看不见的敌人')
         if any('hp' in p for p in q['now']+q['old']): bad.append('泄露敌人血量')
-        if len(q['smoke_at'])!=len(q['smokes']) or len(q['fire_at'])!=len(q['fires']) or any(z['ago']<0 or z['zone']=='未知区域' for z in q['smoke_at']+q['fire_at']): bad.append('烟火落点或时间不对')
+        if len(q['smoke_at'])!=len(q['smokes']) or len(q['fire_at'])!=len(q['fires']) or any(z['ours']!=(s['a'] in R.mates) for k,s_ in(('smoke_at','smokes'),('fire_at','fires')) for z in q[k] for s in [next(s for s in rep[s_] if s['t0']<=x['t']<=s['t1'] and [round(v) for v in s['p']]==[round(v) for v in q[s_][q[k].index(z)]])]) or any(z['ago']<0 or z['zone']=='未知区域' for z in q['smoke_at']+q['fire_at']): bad.append('烟火落点或时间不对')
         w=decide.reveal(m,rep,me,x); T=llm.decide_text(llm.Book(m,me),q,{'choice':'','text':''},w).split('\n# '); K=T[0]
         if not T[1].startswith('玩家当时不知道的') or {f'P{n}' for n in re.findall(r'(?<![A-Za-z0-9])P(10|[1-9])(?!\d)',K)}&{llm.Book(m,me).c(p['p']) for p in w['truth'] if p['p'] not in {z['p'] for z in q['now']+q['old']}}: bad.append('给 AI 的“当时知道的”里有当时看不见的敌人')
         if any((z['hp']<=35)!=(f"{z['hp']} 血（残血）" in K) for z in q['mates']) and any(z['hp']<=35 for z in q['mates']): bad.append('残血队友没写明')
@@ -105,6 +105,7 @@ async def flow(f,m,me):
     d1=lambda q,**k:(bk.foresight(k,q),k.get('fact_note',''))[1]; qs=decide.ask(m,rd(x0['r']),me,x0); kn={z['p'] for z in qs['now']+qs['old']}|{z for k in qs['feed'] for z in(k['a'],k['v'])}; hid=next((z['p'] for z in decide.reveal(m,rd(x0['r']),me,x0)['truth'] if z['p'] not in kn),None); lt=next(i for r in m['rounds'] if r['n']==x0['r'] for i in [e['id'] for e in r['ev'] if e['t']>x0['t']])
     t('讲解用了后来的事会标出，只写进结果不误报','之后才发生' in d1(qs,why=[f'你杀了他（{lt}）']) and '之后才发生' in d1(qs,why=['像实际那样被打死']) and not d1(qs,why=['人数占优，烟能挡一条线，没有实际效果'],yours=f'你实际被打死（{lt}）',unknown='后来有人绕过来'))
     if hid is not None: t('讲解提到当时没发现的敌人会标出','还没发现' in d1(qs,why=['架住'],how=f'先打 {bk.c(hid)}') and not d1(qs,why=['架住'],unknown=f'{bk.c(hid)} 在包点'))
+    z=json.loads(json.dumps(qs)); z['old']=[dict(p=hid if hid is not None else 0,place='x',ago=7)]; n='“7 秒”和引用事件的时间差对不上'; t('题面里的“7 秒前见过”不误标，编的秒数仍标出',not d1(z,why=['架住'],fact_note=n) and '40 秒' in d1(z,why=['架住'],fact_note=n.replace('7','40')))
     if qs['mates']: z=json.loads(json.dumps(qs)); z['mates'][0]['hp']=20; c=bk.c(z['mates'][0]['p']); t('让残血队友补枪又不说血量会标出','只剩 20 血' in d1(z,why=[f'{c} 能补枪']) and not d1(z,why=[f'{c} 残血，补枪不可靠']))
     old=json.loads(json.dumps(m)); [old.pop(k,None) for k in('verdict','blunders','highlights')]; b=llm.Book(old,me); t('旧比赛缺字段不报错',b.duties()=='' and bool(b.me_stats()))
 def main():

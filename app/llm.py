@@ -297,7 +297,9 @@ class Book:
         if un: N.append(f"提到了你们当时还没发现的敌人 {'、'.join(un)}")
         low=[x for x in q['mates'] if x['hp']<=35 and any(re.search(re.escape(s.c(x['p']))+r'(?!\d)[^。；]{0,24}(?:补|架)',t) for t in allt.split('。'))]
         if low and not re.search(r'残血|血量|\d+ ?血',allt): N.append('没提到 '+'、'.join(f"{s.c(x['p'])} 当时只剩 {x['hp']} 血" for x in low))
-        if N: o['fact_note']='；'.join(dict.fromkeys(([o['fact_note']] if o.get('fact_note') else [])+N))
+        ago=[x['ago'] for x in q['old']+q['feed']+q.get('smoke_at',[])+q.get('fire_at',[])]   # “7 秒前见过”说的是题面，不是事件之间的时间差
+        N=[z for z in (o.pop('fact_note',None) or '').split('；') if z and not((w:=re.match(r'“(\d+) 秒”和引用事件的时间差对不上',z)) and any(abs(int(w[1])-a)<=1 for a in ago))]+N
+        if N: o['fact_note']='；'.join(dict.fromkeys(N))
     def plant(s,n): return next((r['plant'] for r in s.m['rounds'] if r['n']==n),None) or 0
     def names(s,o):
         """把 P1 这类代号换回昵称"""
@@ -567,6 +569,7 @@ DECIDE_FMT="""上面是一道决策题。评价每个选项，输出 json，格�
 why、options、how 只能用“当时知道的”。不能提当时没见过的敌人，不能写出题之后的时间和击杀，也不能因为后来结果好或不好就倒推对错。先只看“当时知道的”把这三项写完，再看后面两段。
 “玩家当时不知道的”和“后来发生的”只能写进 yours 和 unknown。
 - 说队友能补枪、能架枪之前，先看他多少血、离你多远、手里拿着什么。残血的队友要写明，不能当成可靠的补枪。
+- 判断对方想打哪边时，只算对方扔的烟和火，我方扔的不算。
 - 说交道具之前，先看烟和火已经落在哪、快没了没有。
 options 要覆盖每个选项。evidence 从“后来发生的”事件里选。几种打法都说得通就直说，不要硬给标准答案。"""
 def decide_text(bk,q,a,rv):
@@ -575,7 +578,7 @@ def decide_text(bk,q,a,rv):
      f"你：{me['place']}，{me['hp']} 血，{'有' if me['armor'] else '无'}甲，手持 {me['gun']}，{U(me['util'])}"+('，正被闪白' if me.get('blind') else '')+('，有钳子' if me['kit'] else ''),
      '队友：'+('；'.join(f"{c(x['p'])} 在{x['place']}，{x['hp']} 血{'（残血）' if x['hp']<=35 else ''}，{x['gun']}，离你 {x['dist']} 米" for x in q['mates']) or '都阵亡了'),
      '正看得见的敌人：'+('；'.join(f"{c(x['p'])} 在{x['place']}，{x['gun']}" for x in q['now']) or '没有'),'10 秒内见过的敌人：'+('；'.join(f"{c(x['p'])} {x['ago']} 秒前在{x['place']}" for x in q['old']) or '没有'),
-     '当时的烟：'+('；'.join(f"{z['zone']}（已经起了 {z['ago']} 秒）" for z in q.get('smoke_at') or []) or '没有看到')+'。当时的火：'+('；'.join(f"{z['zone']}（已经烧了 {z['ago']} 秒）" for z in q.get('fire_at') or []) or '没有看到'),
+     '当时的烟：'+('；'.join(f"{z['zone']}（{'我方' if z['ours'] else '对方'}扔的，已经起了 {z['ago']} 秒）" for z in q.get('smoke_at') or []) or '没有看到')+'。当时的火：'+('；'.join(f"{z['zone']}（{'我方' if z['ours'] else '对方'}扔的，已经烧了 {z['ago']} 秒）" for z in q.get('fire_at') or []) or '没有看到'),
      '选项：'+'；'.join(f"{o['k']}={o['t']}" for o in q['options']),'玩家选了：'+(next((o['t'] for o in q['options'] if o['k']==a.get('choice')),'没选'))+(f"；玩家的想法：{encode(bk,a['text'])}" if a.get('text') else ''),
      '\n# 玩家当时不知道的','出题那一刻，敌人真正的位置：'+'；'.join(f"{c(x['p'])} 在{x['place']}，{x['hp']} 血，{x['gun']}，离你 {x['dist']} 米" for x in rv['truth']),
      '\n# 后来发生的',f"你当时实际：{' → '.join(x['place'] for x in rv['path'])}，挪动 {rv['moved']} 米，开了 {rv['shots']} 枪中 {rv['hits']} 枪{'，随后阵亡' if rv['died'] else ''}"]+[bk.event(bk.ev[i]) for i in rv['ev']]+[f"这回合{bk.res(r)}（{r['reason']}）"]

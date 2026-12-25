@@ -92,7 +92,7 @@ def ask(m,rep,me,q):
     on=lambda k:[z for z in rep[k] if z['t0']<=t<=z['t1'] and (z['a'] in ours or near(z))]
     def spot_of(z,ty):   # 落点名字取这个人在它生效前最近扔的那一颗
         e=[e for e in r['ev'] if e['k']=='nade' and e['a']==z['a'] and e['type'] in ty and e['t']<=z['t0']+S]
-        return dict(zone=(e[-1].get('zone') if e else '') or '未知区域',ago=round((t-z['t0'])/S))
+        return dict(zone=(e[-1].get('zone') if e else '') or '未知区域',ago=round((t-z['t0'])/S),ours=z['a'] in ours)
     b=r['before'] if R.my==0 else r['before'][::-1]; spot=next((x['pos'] for x in rep['bomb'] if x['e']=='finish_plant' and x['pos']),None) if pl else None
     return dict(id=q['id'],r=r['n'],t=t,clock=R.clock(t),side=R.side,score=b,alive=[len(mates)+1,sum(R.alive(p,t) for p in R.foes)],planted=pl,site=r['site'] if pl else None,bomb=spot,left=max(0,round(40-(t-r['plant'])/S)) if pl else None,carrier=who,
       me=dict(R.person(me,t),armor=f['ar'][i],helm=bool(f['f'][i]&64),kit=bool(f['f'][i]&32),blind=bool(f['f'][i]&1),money=f['m'][i],util=u),mates=sorted(mates,key=lambda x:x['dist']),now=[{k:v for k,v in x.items() if k not in('hp','a')} for x in now],old=old,
