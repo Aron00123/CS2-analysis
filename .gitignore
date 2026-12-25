@@ -1,0 +1,25 @@
+# 私人数据：密钥、比赛记录、作业和 AI 结果，永远不要提交
+config.json
+*.bak
+data/
+demo放这里/
+点位名称.json
+*.dem
+*.dem.*
+
+# 游戏素材，版权归 Valve，第一次启动时自动下载
+mapdata/
+app/static/radar/
+app/static/map_data.json
+app/maps/
+
+# 运行环境和临时文件
+.venv*/
+__pycache__/
+*.pyc
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

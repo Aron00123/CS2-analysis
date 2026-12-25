@@ -1,0 +1,112 @@
+"""AI 流程测试，不花钱、不联网、不写 data/：先开着 python dev/mock_llm.py，再运行本文件。
+核对逻辑用手写的例子测，完整流程用 data/matches 里已有的比赛走模拟接口，结果只留在内存里。"""
+import sys, json, gzip, asyncio, re
+from pathlib import Path
+ROOT=Path(__file__).resolve().parent.parent; sys.path.insert(0,str(ROOT/'app')); sys.path.insert(0,str(ROOT/'dev'))
+import llm, audit_ai, decide, pro
+CFG={**llm.DEFAULT,'base_url':'http://127.0.0.1:8899','api_key':'test'}; BAD=[]
+def t(name,ok,got=''):
+    print('OK  ' if ok else 'FAIL',name,'' if ok else got)
+    if not ok: BAD.append(name)
+def unit(m,me):
+    bk=llm.Book(m,me); kill=[e for r in m['rounds'] for e in r['ev'] if e['k']=='kill' and e['a'] is not None]
+    mine=next(e for e in kill if me in(e['a'],e['v'])); other=next(e for e in kill if me not in(e['a'],e['v'],e['ass']) and me not in bk.by.get(e['id'],set())); facts=bk.head()+bk.me_stats()+'\n'.join(bk.round(r) for r in m['rounds'])
+    def c(x,rn=None): o=dict(x); bk.check(o,rn,facts); return o
+    a=m['players'][me]['basic']['adr']
+    t('依据对得上',c(dict(text='你在这里接敌',evidence=[mine['id']]))['check']=='ok')
+    t('说的是你、事件里没有你',c(dict(text='你回防太晚',evidence=[other['id']]))['check']=='weak')
+    t('编号不存在',c(dict(text='x',evidence=['R99-1']))['check']=='weak')
+    t('回合不存在',c(dict(text='你在第 88 回合送了',evidence=[mine['id']]))['check']=='weak')
+    t('逐人评价要有本人',c(dict(p=me,text='打得稳',evidence=[other['id']]))['check']=='weak')
+    t('真实数字放行','num_note' not in c(dict(text=f'你的 ADR {a}，约 {round(a)} 点伤害',evidence=[mine['id']])))
+    t('编造数字标出','98.7%' in c(dict(text='命中率 98.7%',evidence=[mine['id']])).get('num_note',''))
+    t('照抄资料里的话一律不误报',not any('num_note' in c(dict(text=ln)) for ln in facts.split('\n')),[ln for ln in facts.split('\n') if 'num_note' in c(dict(text=ln))][:3])
+    t('建议里的数字不管','num_note' not in c(dict(text='你接敌太急',fix='每天练 987 次',better='停 0.37 秒',evidence=[mine['id']])))
+    t('武器名和时间不算数字',not llm.digits('AK-47、M4A1-S、SSG 08、MP7 在 1:24 打 1v3，见 R5-12，第 7 回合 P10',True),llm.digits('AK-47、M4A1-S、SSG 08、MP7 在 1:24 打 1v3，见 R5-12，第 7 回合 P10',True))
+    def d(x): o=dict(x); bk.doubts(o); return o.get('fact_note','')
+    P=[(k,v) for r in m['rounds'] for v in r['ev'] if v['k']=='kill' and v['v']==me for k in r['ev'] if k['k']=='kill' and k['a']==me and 0<v['t']-k['t']<=100]
+    if P: t('秒被补枪不算贪枪','来不及换位' in d(dict(text='你贪枪不换位',evidence=[P[0][0]['id'],P[0][1]['id']])))
+    t('没有穿烟却说穿烟','穿烟' in d(dict(text='你被穿烟打死',evidence=[next(e['id'] for e in kill if '穿烟' not in e['ex'])])))
+    a,b=next(iter(bk.mytrades()),('0','0')); t('把队友的补枪数写成你的会标出','不是你的数字' in d(dict(text=f'队友死在 15 米内 {int(a)+3} 次，补掉 {b} 次')) and not d(dict(text=f'队友阵亡 {a} 次，你补掉 {b} 次')) if bk.mytrades() else True)
+    n=sum(bool(d['info']['util']['smoke']) for d in m['deaths'] if d['v']==me); t('带烟阵亡次数和录像一致',(f'烟 {n} 次' in bk.me_stats())==bool(n))
+    B=m['blunders']; D={(d['r'],d['v'],d['t']):d for d in m['deaths']}; bl=[(b,D[(b['r'],b['p'],b['t'])]) for b in B if (b['r'],b['p'],b['t']) in D]; J=lambda **k:(bk.judge(k),k)[1]
+    x=next(((b,d) for b,d in bl if b['p']!=me and not (set(z for z in(bk.ev.get(b['ev']) or {}).values() if isinstance(z,int))&{me})),None)
+    if x: t('点评别人时不说成你',J(plays=[dict(b=x[0]['id'],title='',roast='你真行，你们都看呆了',right='')])['plays'][0]['roast']==f"{bk.c(x[0]['p'])} 真行，你们都看呆了")
+    x=next(((b,d) for b,d in bl if d['info']['alive'][0]!=d['info']['alive'][1]),None)
+    if x: a,b=x[1]['info']['alive']; t('人数说错会标出、说对不误报','当时是' in J(plays=[dict(b=x[0]['id'],title='',roast='5v5 送了' if (a,b)!=(5,5) else '1v1 送了',right='')])['plays'][0].get('fact_note','') and 'fact_note' not in J(plays=[dict(b=x[0]['id'],title='',roast=f'{a}打{b} 送了',right='开了10枪')])['plays'][0])
+    x=next(((b,d) for b,d in bl if not any('背后' in z for z in d['tags'])),None)
+    if x: t('没依据的绕后会标出','背后' in J(cleared=[dict(b=x[0]['id'],why='被绕后')])['cleared'][0].get('fact_note',''))
+    x=next((h for h in m['highlights'] if len(h['ev'])==3),None)
+    if x: t('高光杀敌数说错会标出','一共是 3 杀' in J(highlights=[dict(h=x['id'],title='',text='两把枪各杀三个')])['highlights'][0].get('fact_note','') or len(x['text'].split('（')[1].split('）')[0].split('、'))==1)
+    x=next((v for v in m['verdict'] if not v['roles']),None)
+    if x: t('没标签的人被说成数据刷子会标出','数据刷子' in J(players=[dict(p=x['p'],title='',text='数据刷子')])['players'][0].get('fact_note',''))
+    q={'v':dict(text='ADR109 很高',check='weak',check_note='提到了不存在的回合')}; llm.ghosts(bk,q); z=dict(text='ADR109，R99 送了',evidence=[kill[0]['id']]); bk.check(z); t('ADR109 不当成回合，R99 仍会标出',q['v']['check']=='ok' and z['check_note']=='提到了不存在的回合')
+    if P: t('写明不算贪枪就不误标','来不及换位' not in d(dict(text='不要站在原地，这不算贪枪',evidence=[P[0][0]['id'],P[0][1]['id']])))
+    kid=lambda x:next(e['id'] for e in m['rounds'][x['r']-1]['ev'] if e['k']=='kill' and e['v']==me and e['t']==x['t'])
+    x=next((x for x in m['deaths'] if x['v']==me and '切着刀或道具' in x['tags']),None)
+    if x: t('切着刀阵亡却说成对枪','不是枪' in d(dict(text='你主动拉枪输了',evidence=[kid(x)])) and not d(dict(text='你切着刀，没法对枪',evidence=[kid(x)])))
+    x=next((x for x in m['deaths'] if x['v']==me and x['info']['util']['smoke']),None)
+    if x: t('身上有烟却说没有','还有烟' in d(dict(text='你身上没有烟',evidence=[kid(x)])) and '还有烟' not in d(dict(text='你的烟没有扔，没有烟扔出去',evidence=[kid(x)])))
+    a,b=next((a,b) for r in m['rounds'] for a in r['ev'] for b in r['ev'] if 640<=b['t']-a['t']<=1280); t('时间差算错会标出','对不上' in d(dict(text='3 秒后被打死',evidence=[a['id'],b['id']])) and not d(dict(text=f"{round((b['t']-a['t'])/64)} 秒后被打死",evidence=[a['id'],b['id']])))
+    t('报点说法会标出',bool(d(dict(text='队友没报点'))))
+    end=[bk.left[[e['id'] for e in r['ev'] if e['id'] in bk.left][-1]] for r in m['rounds'] if '全歼' in r['reason']]; t('全歼回合剩余人数归零',end and all(0 in z for z in end),end)
+    t('发给 AI 的资料里没有 None','None' not in facts+bk.duties()+llm.verdict_text(bk))
+    t('资料里带了队友职责',bk.duties().count('方是')>=4 and '职责' in bk.duties('T'))
+def quiz(f,m,me):
+    rd=lambda n:json.loads(gzip.decompress((f.parent/'replay'/f'{n}.json.gz').read_bytes())); L=decide.pick(m,me,rd); bad=[]
+    if not(3<=len(L)<=5 and len({x['r'] for x in L})==len(L)) or L!=decide.pick(m,me,rd): bad.append('题数不对或不可重复')
+    for x in L:
+        rep=rd(x['r']); q=decide.ask(m,rep,me,x); R=decide.Round(m,rep,me)
+        if not R.alive(me,x['t']): bad.append('你已阵亡')
+        if R.F[me]['f'][R.ix(x['t'])]&1: bad.append('出题时你正被闪白')
+        if q['planted'] and not 0<q['left']<=40: bad.append('爆炸倒计时不对')
+        if any(k in q for k in('reveal','truth','w0','w1','te','ev')): bad.append('题面有答案字段')
+        ok={b for a,b,t0,t1,_ in rep['see'] if a in R.mates and t0<=x['t'] and t1>=x['t']-640}   # 当时 10 秒内真被我方看见过的
+        if {p['p'] for p in q['now']+q['old']}-ok: bad.append('泄露看不见的敌人')
+        if any('hp' in p for p in q['now']+q['old']): bad.append('泄露敌人血量')
+        if any(k['ago']<0 for k in q['feed']) or q['alive'][1]!=sum(R.alive(p,x['t']) for p in R.foes): bad.append('时间或人数不对')
+        if not 2<=len(q['options'])<=4: bad.append('选项数不对')
+        if not decide.reveal(m,rep,me,x)['truth']: bad.append('没有揭晓敌人位置')
+    t(f"决策题不泄题（{m['players'][me]['name']}，{len(L)} 题）",not bad,set(bad)); return L,rd
+def versus(fs):
+    """两场同图时，互相当职业参考，检查对照"""
+    M=[(json.loads(f.read_text(encoding='utf-8')),lambda n,f=f:json.loads(gzip.decompress((f.parent/'replay'/f'{n}.json.gz').read_bytes()))) for f in fs]
+    for i,(m,ld) in enumerate(M):
+        A=pro.samples(m,ld); bad=set()
+        for x in A:
+            rep=ld(x['r']); r=m['rounds'][x['r']-1]; nd=[e for e in r['ev'] if e['k']=='nade' and e['a']==x['p'] and r['fe']<=e['t']<=r['fe']+45*64]
+            if len(nd)!=x['nades'] or decide.Round(m,rep,x['p']).place(x['p'],x['t'])!=x['place'] or not 40<=x['stay']<=100: bad.add('道具、点位或占比不对')
+            if any(x[k] is not None and x[k]<0 for k in('nade1','see','dmg')): bad.add('时机是负数')
+        t(f'对照样本和录像一致（{len(A)} 个）',A and not bad,bad)
+        o=next((z for j,z in enumerate(M) if j!=i and z[0]['map']==m['map']),None)
+        if not o: continue
+        P=pro.samples(*o); G=pro.compare(pro.samples(m,ld,[0]),P); bad=set()
+        for g in G:
+            if any((x['side'],x['place'])!=(g['side'],g['place']) for x in g['you']+g['pro']): bad.add('混进了别的侧或点位')
+            if g['few']!=(g['np']<5 or g['ny']<5) or (g['few'] and any(r['diff'] for r in g['rows'])): bad.add('样本少却下了结论')
+            if g['buy'] and any(x['buy']!=g['buy'] for x in g['you']+g['pro']): bad.add('没写放宽却混了经济')
+        t('对照分组正确、样本少不下结论',G and not bad,bad); t('没有职业参考也不报错',all(not g['rows'] and g['few'] for g in pro.compare(pro.samples(m,ld,[0]),[])))
+async def flow(f,m,me):
+    st={}; no=lambda *a:None
+    await llm.run_match(CFG,m,me,st,no,no); await llm.run_verdict(CFG,m,me,st,no,no)
+    v=llm.present(m,me,st); t('回合全部有结果',len(v['rounds'])==len(m['rounds']) and not v['failed'],v['failed']); t('整场和功过有结果',bool(v['match'] and v['verdict']))
+    t('编造的 98.7% 每回合都被标出',sum('98.7%' in str(x) and 'num_note' in str(x) for x in v['rounds'].values())==len(m['rounds']))
+    t('单回合例子不算规律',all(p['check']=='weak' for p in st['match']['problems'] if len({i.split('-')[0] for i in p['evidence']})<2))
+    d=next(d for d in m['deaths'] if d['v']==me); rep=json.loads(gzip.decompress((f.parent/'replay'/f"{d['r']}.json.gz").read_bytes())); o=await llm.run_op(CFG,m,me,{},rep,d['t'],me); t('单次操作有结果',o['verdict']=='下饭' and bool(o['evidence']))
+    last=None
+    async for x in llm.chat(CFG,m,me,st,[],'我该怎么打',{}): last=x
+    t('追问标出不存在的编号',last.get('done') and 'R99-1' in last['bad'] and not any(any(e['id']==i for r in m['rounds'] for e in r['ev']) for i in last['bad']),last); L=audit_ai.audit(m,me,st); t('检查脚本能跑并抓到编造',any(k=='数字' for k,_,_ in L))
+    L,rd=quiz(f,m,me); x=L[0]; o=await llm.run_decide(CFG,m,me,{},decide.ask(m,rd(x['r']),me,x),{'choice':'','text':'先等等'},decide.reveal(m,rd(x['r']),me,x)); t('决策讲解能跑、丢掉编的选项和编号',all(z['k']!='编的' for z in o['options']) and o['check']=='weak' and 'R99-9' not in o['evidence'],o)
+    old=json.loads(json.dumps(m)); [old.pop(k,None) for k in('verdict','blunders','highlights')]; b=llm.Book(old,me); t('旧比赛缺字段不报错',b.duties()=='' and bool(b.me_stats()))
+def main():
+    fs=sorted((ROOT/'data'/'matches').glob('*/analysis.json'))
+    if not fs: print('data/matches 里没有比赛，没法测'); sys.exit(2)
+    for f in fs:
+        m=json.loads(f.read_text(encoding='utf-8')); print('\n'+m['mapzh'],m['score'])
+        if not (m.get('verdict') and 'tp' in m['verdict'][0]): print('跳过：旧版本解析的比赛'); continue
+        for me in (m['verdict'][0]['p'],m['verdict'][-1]['p']): unit(m,me)
+        for me in range(len(m['players'])): quiz(f,m,me)
+        asyncio.run(flow(f,m,m['verdict'][0]['p']))
+    versus(fs)
+    print('\n全部通过' if not BAD else f'\n{len(BAD)} 项不对：{BAD}'); sys.exit(bool(BAD))
+if __name__=='__main__': main()

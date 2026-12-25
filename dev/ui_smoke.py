@@ -1,0 +1,17 @@
+"""界面冒烟测试：打开每个页面，检查脚本错误和手机宽度下的横向溢出。
+需要 pip install playwright 和本机 Chrome，工具要先启动，并且至少解析过一场比赛。用法：python dev/ui_smoke.py [chrome 路径]"""
+import asyncio, os, sys
+from playwright.async_api import async_playwright
+B=f"http://127.0.0.1:{os.environ.get('CS2_PORT','8730')}/"
+async def main():
+    async with async_playwright() as p:
+        kw=dict(executable_path=sys.argv[1],args=['--no-sandbox']) if len(sys.argv)>1 else dict(channel='chrome'); b=await p.chromium.launch(**kw); g=await b.new_page(); err=[]
+        g.on('pageerror',lambda e:err.append(str(e))); g.on('console',lambda m:err.append(m.text) if m.type=='error' else None); await g.goto(B)
+        st=await g.evaluate("fetch('/api/state').then(r=>r.json())"); mid=st['matches'][0]['id']; bad=0
+        for w,h in((1280,900),(420,850)):
+            await g.set_viewport_size(dict(width=w,height=h))
+            for t in ['','homework','trends','settings']+[f'm/{mid}/{x}/2' for x in('sum','ai','dec','pro','cred','round','aim','util','death','eco','play')]:
+                await g.goto(B+'#/'+t); await g.wait_for_timeout(500); s=await g.evaluate('document.documentElement.scrollWidth')
+                if s>w+1: print('溢出',w,t,s); bad+=1
+        print(err or '没有脚本错误'); await b.close(); sys.exit(bool(err or bad))
+asyncio.run(main())
