@@ -1,6 +1,6 @@
 """界面冒烟测试：打开每个页面，检查脚本错误和手机宽度下的横向溢出，再把每场比赛导出一次 PDF。
 需要 pip install playwright 和本机 Chrome，工具要先启动，并且至少解析过一场比赛。用法：python dev/ui_smoke.py [chrome 路径]"""
-import asyncio, os, sys
+import asyncio, os, re, sys
 from playwright.async_api import async_playwright
 B=f"http://127.0.0.1:{os.environ.get('CS2_PORT','8730')}/"
 async def main():
@@ -13,6 +13,16 @@ async def main():
             for t in ['','homework','trends','settings']+[f'm/{mid}/{x}/2' for x in('sum','ai','dec','pro','cred','round','aim','util','death','eco','play')]:
                 await g.goto(B+'#/'+t); await g.wait_for_timeout(500); s=await g.evaluate('document.documentElement.scrollWidth')
                 if s>w+1: print('溢出',w,t,s); bad+=1
+        for x in st['matches'][:3]:   # 整场模式：每页都不能出现“你”和“本队”；选了人就回到个人复盘
+            await g.goto(B+'#/m/'+x['id']); await g.wait_for_selector('#who'); await g.select_option('#who','-1')
+            for w,h in((1280,900),(420,850)):
+                await g.set_viewport_size(dict(width=w,height=h))
+                for t in('sum','ai','dec','pro','cred','round','aim','util','death','eco','play'):
+                    await g.click(f'[data-tab={t}]'); await g.wait_for_timeout(500); u=await g.evaluate("[$('#pane').innerText+$('.strip').getAttribute('aria-label')+[...document.querySelectorAll('#pane [data-tip],.strip [data-tip]')].map(e=>e.dataset.tip).join(),document.documentElement.scrollWidth]"); n=await g.evaluate("$('#who').value")
+                    z=re.search(r'.{0,12}(你(?!们)|本队|undefined|NaN|\[object|null).{0,12}',u[0])
+                    if n!='-1' or len(u[0])<80 or (z and not x.get('pro')) or u[1]>w+1: print('整场模式不对',x['id'],w,t,n,z and z[0],u[1]); bad+=1
+            await g.set_viewport_size(dict(width=1280,height=900)); await g.click('[data-tab=sum]'); await g.select_option('#who','0'); await g.wait_for_timeout(500)
+            if '本队' not in await g.evaluate("$('#pane').innerText"): print('选人后没有回到个人复盘',x['id']); bad+=1
         for x in st['matches']:   # 打印页要没有报错、没有漏出 undefined，PDF 要能生成
             m=await g.evaluate(f"fetch('/api/match/{x['id']}').then(r=>r.json())")
             for q in {m['players'][0]['id'],m['players'][-1]['id'],st['config']['me']}&{q['id'] for q in m['players']}:

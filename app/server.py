@@ -301,6 +301,9 @@ def whole(m):
     """整场分析。旧版本解析的比赛可能缺字段，缺了就返回 None，页面会写明"""
     try: return team.analyze(m)
     except (KeyError,TypeError,IndexError): return None
+async def teamview(q):
+    m=rj(mdir(q.path_params['id'])/'analysis.json')
+    return ok(dict(team=await asyncio.to_thread(whole,m))) if m else bad('找不到这场比赛',404)
 def reportdata(mid,pid,unset=False):
     """导出用的全部内容，只读不写。没答的决策题不放，免得剧透；玩家写的对队友的看法也不放，免得发给别人时尴尬"""
     m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None
@@ -390,7 +393,7 @@ class Guard:
             if h.get('host') not in good or (og and og.split('://')[-1] not in good) or (scope['method'] not in('GET','HEAD') and h.get('x-cs2')!='1'): return await bad('拒绝访问',403)(scope,rx,tx)
         await s.app(scope,rx,tx)
 async def onerr(q,e): return bad('请求有误',400)
-R=[Route('/',index),Route('/api/ping',ping),Route('/report',report),Route('/api/match/{id}/pdf',topdf,methods=['POST']),Route('/api/update',update,methods=['POST']),Route('/api/state',state),Route('/api/upload',upload,methods=['POST']),Route('/api/import',imp,methods=['POST']),Route('/api/job/{id}',job),Route('/api/match/{id}',match,methods=['GET','DELETE']),Route('/api/match/{id}/replay/{n:int}',replay),
+R=[Route('/',index),Route('/api/ping',ping),Route('/report',report),Route('/api/match/{id}/pdf',topdf,methods=['POST']),Route('/api/match/{id}/team',teamview),Route('/api/update',update,methods=['POST']),Route('/api/state',state),Route('/api/upload',upload,methods=['POST']),Route('/api/import',imp,methods=['POST']),Route('/api/job/{id}',job),Route('/api/match/{id}',match,methods=['GET','DELETE']),Route('/api/match/{id}/replay/{n:int}',replay),
  Route('/api/match/{id}/ai',ai,methods=['GET','POST']),Route('/api/match/{id}/chat',chat,methods=['POST']),Route('/api/match/{id}/op',op,methods=['POST']),Route('/api/match/{id}/decide',decisions,methods=['GET','POST']),Route('/api/match/{id}/pro',setpro,methods=['POST']),Route('/api/match/{id}/compare',comparison),Route('/api/homework',homework,methods=['GET','POST']),Route('/api/match/{id}/date',setdate,methods=['POST']),Route('/api/match/{id}/views',views,methods=['POST']),Route('/api/config',config,methods=['POST']),Route('/api/config/test',cfgtest,methods=['POST']),Route('/api/trends',trends,methods=['GET','POST']),Mount('/static',StaticFiles(directory=APP/'static'))]
 app=Guard(Starlette(routes=R,exception_handlers={ValueError:onerr,json.JSONDecodeError:onerr}))
 def main():
