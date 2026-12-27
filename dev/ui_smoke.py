@@ -1,4 +1,4 @@
-"""界面冒烟测试：打开每个页面，检查脚本错误和手机宽度下的横向溢出。
+"""界面冒烟测试：打开每个页面，检查脚本错误和手机宽度下的横向溢出，再把每场比赛导出一次 PDF。
 需要 pip install playwright 和本机 Chrome，工具要先启动，并且至少解析过一场比赛。用法：python dev/ui_smoke.py [chrome 路径]"""
 import asyncio, os, sys
 from playwright.async_api import async_playwright
@@ -13,5 +13,12 @@ async def main():
             for t in ['','homework','trends','settings']+[f'm/{mid}/{x}/2' for x in('sum','ai','dec','pro','cred','round','aim','util','death','eco','play')]:
                 await g.goto(B+'#/'+t); await g.wait_for_timeout(500); s=await g.evaluate('document.documentElement.scrollWidth')
                 if s>w+1: print('溢出',w,t,s); bad+=1
+        for x in st['matches']:   # 打印页要没有报错、没有漏出 undefined，PDF 要能生成
+            m=await g.evaluate(f"fetch('/api/match/{x['id']}').then(r=>r.json())")
+            for q in {m['players'][0]['id'],m['players'][-1]['id'],st['config']['me']}&{q['id'] for q in m['players']}:
+                await g.goto(f"{B}report?id={x['id']}&player={q}"); s=await g.evaluate("document.documentElement.dataset.ready?document.body.innerText:''")
+                if not s or any(z in s for z in('undefined','NaN','[object')): print('打印页不对',x['id'],q); bad+=1
+                r=await g.evaluate(f"fetch('/api/match/{x['id']}/pdf?player={q}',{{method:'POST',headers:{{'X-CS2':'1'}}}}).then(async r=>[r.status,(await r.text()).slice(0,60)])")
+                if r[0]!=200 or not r[1].startswith('%PDF'): print('PDF 没生成',x['id'],q,r); bad+=1
         print(err or '没有脚本错误'); await b.close(); sys.exit(bool(err or bad))
 asyncio.run(main())

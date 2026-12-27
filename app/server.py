@@ -6,7 +6,7 @@ from starlette.responses import JSONResponse, FileResponse, Response, StreamingR
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 import uvicorn
-import llm, metrics, decide, pro
+import llm, metrics, decide, pro, pdf
 ROOT=Path(__file__).resolve().parent.parent; APP=ROOT/'app'; DATA=ROOT/'data'; MAT=DATA/'matches'; INBOX=ROOT/'demo放这里'; UP=DATA/'upload'
 for d in (MAT,INBOX,UP): d.mkdir(parents=True,exist_ok=True)
 CFG=ROOT/'config.json'; JOBS={}; PORT=int(os.environ.get('CS2_PORT','8730')); PARSE=asyncio.Semaphore(1); TASKS=set()
@@ -48,7 +48,7 @@ async def state(q):
         for p in m['players']: cnt.setdefault(p['id'],[p['name'],0])[1]+=1
     files=[dict(name=f.name,size=f.stat().st_size) for f in sorted(INBOX.iterdir(),key=lambda f:-f.stat().st_mtime) if f.is_file() and re.search(r'\.(dem|bz2|gz|zst|zip)$',f.name,re.I)]
     known={m.get('file') for m in ms}
-    return ok(dict(awpy=awpyver(),config=c,matches=[dict(summary(m),pro=m['id'] in P) for m in ms],inbox=[f for f in files if f['name'] not in known],inbox_path=str(INBOX),people=sorted([dict(id=k,name=v[0],n=v[1]) for k,v in cnt.items() if v[1]>1],key=lambda x:-x['n'])[:12],jobs={k:v for k,v in JOBS.items() if v['state']=='run'}))
+    return ok(dict(awpy=awpyver(),pdf=bool(pdf.find()),config=c,matches=[dict(summary(m),pro=m['id'] in P) for m in ms],inbox=[f for f in files if f['name'] not in known],inbox_path=str(INBOX),people=sorted([dict(id=k,name=v[0],n=v[1]) for k,v in cnt.items() if v[1]>1],key=lambda x:-x['n'])[:12],jobs={k:v for k,v in JOBS.items() if v['state']=='run'}))
 async def parse(jid,path,label,tmp):
     j=JOBS[jid]
     try:
@@ -92,7 +92,7 @@ async def match(q):
     m=rj(d/'analysis.json')
     if not m: return bad('找不到这场比赛',404)
     me=cfg()['me']; i=pick(m,me) if me else None
-    if i is not None: m['homework']=[dict(h,**r) for h in hwload(me) if h['match']!=m['id'] and (h.get('mtime') or 0)<(m.get('mtime') or 0) for r in [metrics.judge(h,m,i)] if r]
+    if i is not None: m['homework']=hwdone(m,i)
     return ok(m)
 SAMP={}
 def prosamples(i,me=None):
@@ -106,15 +106,15 @@ async def setpro(q):
     i=q.path_params['id']; b=await q.json()
     if not (mdir(i)/'analysis.json').exists(): return bad('找不到这场比赛',404)
     P=proids(); P.add(i) if b.get('on') else P.discard(i); wj(PROF,dict(ids=sorted(P))); return ok(dict(on=i in P))
+def versus(m,me):
+    i=m['id']; ms=[x for x in matches(True) if x['id'] in proids() and x['id']!=i and x['map']==m['map']]
+    return dict(isPro=i in proids(),pros=[dict(id=x['id'],file=x.get('file'),score=x['score']) for x in ms],groups=pro.compare(prosamples(i,me),[s for x in ms for s in prosamples(x['id'])]) if ms else [])
 async def comparison(q):
     i=q.path_params['id']; m=rj(mdir(i)/'analysis.json')
     if not m: return bad('找不到这场比赛',404)
     me=pick(m,q.query_params.get('player') or cfg()['me'])
     if me is None: return bad('先选出你是谁')
-    def work():
-        ms=[x for x in matches(True) if x['id'] in proids() and x['id']!=i and x['map']==m['map']]
-        return dict(isPro=i in proids(),pros=[dict(id=x['id'],file=x.get('file'),score=x['score']) for x in ms],groups=pro.compare(prosamples(i,me),[s for x in ms for s in prosamples(x['id'])]) if ms else [])
-    return ok(await asyncio.to_thread(work))
+    return ok(await asyncio.to_thread(versus,m,me))
 async def setdate(q):
     f=mdir(q.path_params['id'])/'analysis.json'; m=rj(f); t=int((await q.json()).get('t') or 0)
     if not m: return bad('找不到这场比赛',404)
@@ -200,6 +200,9 @@ def hwcheck(pid,L,ms=None):
             if r: x['log'].append(dict(r,match=m['id'],map=m['mapzh'],mtime=m.get('mtime')))
         x['done']=len(x['log'])>=2 and all(z['ok'] for z in x['log'][-2:]); out.append(x)
     return out
+def hwdone(m,i):
+    """这场之前布置的作业，在这场做得怎样"""
+    return [dict(h,**r) for h in hwload(m['players'][i]['id']) if h['match']!=m['id'] and (h.get('mtime') or 0)<(m.get('mtime') or 0) for r in [metrics.judge(h,m,i)] if r]
 def hwtext(m,i):
     """这场之前布置、这场能检验的作业，写给教练看"""
     L=[]
@@ -256,18 +259,20 @@ def decset(mid,pid,m,i,st):
     k=(mid,pid,(mdir(mid)/'analysis.json').stat().st_mtime)
     if k not in DEC: DEC[k]=decide.pick(m,i,rd)
     return DEC[k],rd
+def decfull(m,i,st,rd,x):
+    """一道题：没答过只有题面，答过才带揭晓和讲解"""
+    rep=rd(x['r']); a=(st.get('ans') or {}).get(x['id']); o=decide.ask(m,rep,i,x)
+    if a:
+        z=llm.Book(m,i); w=json.loads(json.dumps(a.get('ai'))) if a.get('ai') else None
+        if w: z.doubts(w); z.foresight(w,o)   # 旧讲解也补查一遍
+        o['answer']=dict(choice=a.get('choice'),text=a.get('text'),ai=z.names(w) if w else None); o['reveal']=decide.reveal(m,rep,i,x)
+    return o
 DRUN=set()   # 正在讲解的题，免得重复花钱
 async def decisions(q):
     mid=q.path_params['id']; b=await q.json() if q.method=='POST' else {}; pid=str(b.get('player') or q.query_params.get('player','')); m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None; c=cfg()
     if i is None: return bad('找不到这名玩家',404)
     f=aifile(mid,pid); st=(rj(f) or {}).get('decide') or {}; L,rd=await asyncio.to_thread(decset,mid,pid,m,i,st)
-    def full(x):
-        rep=rd(x['r']); a=(st.get('ans') or {}).get(x['id']); o=decide.ask(m,rep,i,x)
-        if a:
-            z=llm.Book(m,i); w=json.loads(json.dumps(a.get('ai'))) if a.get('ai') else None
-            if w: z.doubts(w); z.foresight(w,o)   # 旧讲解也补查一遍
-            o['answer']=dict(choice=a.get('choice'),text=a.get('text'),ai=z.names(w) if w else None); o['reveal']=decide.reveal(m,rep,i,x)
-        return o
+    full=lambda x:decfull(m,i,st,rd,x)
     if q.method=='GET': return ok(dict(items=await asyncio.to_thread(lambda:[full(x) for x in L])))
     x=next((x for x in L if x['id']==b.get('id')),None)
     if not x: return bad('找不到这道题',404)
@@ -292,6 +297,31 @@ async def decisions(q):
         for k,v in tmp.get('usage',{}).items(): u[k]=(u.get(k,0)+v) if k!='unknown' else True
         wj(f,dk); st=d
     return ok(full(x))
+def reportdata(mid,pid):
+    """导出用的全部内容，只读不写。没答的决策题不放，免得剧透；玩家写的对队友的看法也不放，免得发给别人时尴尬"""
+    m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None
+    if i is None: return None
+    raw=rj(aifile(mid,pid)) or {}; a=present(m,i,raw); a.pop('usage',None); a.pop('models',None)
+    if a.get('verdict'): a['verdict'].pop('views',None)
+    vw=raw.get('views') or {}; a['views']=bool(vw.get('players') or vw.get('note')); st=raw.get('decide') or {}; dec=None
+    if st.get('ans') and st.get('list'):
+        rd=decset(mid,pid,m,i,st)[1]; L=[x for x in st['list'] if x['id'] in st['ans'] and rd(x['r'])]; dec=dict(items=[decfull(m,i,st,rd,x) for x in L],left=len(st['list'])-len(L))
+    v=versus(m,i); m['homework']=hwdone(m,i)
+    return dict(m=m,me=i,ai=a,dec=dec,suggest=metrics.suggest(m,i),pro=dict(n=len(v['pros']),groups=[{k:x for k,x in g.items() if k not in('you','pro')} for g in v['groups']]),map=(rj(APP/'static'/'map_data.json',{}) or {}).get(m['map']),at=int(time.time()))
+async def report(q):
+    """打印页。数据直接写进页面，浏览器载入完就能打印，不用等接口"""
+    d=await asyncio.to_thread(reportdata,q.query_params.get('id',''),q.query_params.get('player',''))
+    if not d: return bad('找不到这场比赛或这名玩家',404)
+    j=json.dumps(d,ensure_ascii=False).replace('<','\\u003c')   # 昵称里有 </script> 也不会跑出去
+    return Response((APP/'static'/'report.html').read_text(encoding='utf-8').replace('__DATA__',j),media_type='text/html',headers={'Cache-Control':'no-store'})
+PDFL=asyncio.Lock()
+async def topdf(q):
+    mid=q.path_params['id']; pid=q.query_params.get('player',''); m=rj(mdir(mid)/'analysis.json')
+    if not m or pick(m,pid) is None: return bad('找不到这场比赛或这名玩家',404)
+    try:
+        async with PDFL: b=await asyncio.to_thread(pdf.make,f'http://127.0.0.1:{PORT}/report?id={mid}&player={pid}')
+    except pdf.PDFError as e: return bad(str(e),500)
+    return Response(b,media_type='application/pdf',headers={'Cache-Control':'no-store'})
 async def chat(q):
     mid=q.path_params['id']; b=await q.json(); pid=b.get('player',''); m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid); c=cfg()
     if i is None: return bad('找不到这名玩家',404)
@@ -354,7 +384,7 @@ class Guard:
             if h.get('host') not in good or (og and og.split('://')[-1] not in good) or (scope['method'] not in('GET','HEAD') and h.get('x-cs2')!='1'): return await bad('拒绝访问',403)(scope,rx,tx)
         await s.app(scope,rx,tx)
 async def onerr(q,e): return bad('请求有误',400)
-R=[Route('/',index),Route('/api/ping',ping),Route('/api/update',update,methods=['POST']),Route('/api/state',state),Route('/api/upload',upload,methods=['POST']),Route('/api/import',imp,methods=['POST']),Route('/api/job/{id}',job),Route('/api/match/{id}',match,methods=['GET','DELETE']),Route('/api/match/{id}/replay/{n:int}',replay),
+R=[Route('/',index),Route('/api/ping',ping),Route('/report',report),Route('/api/match/{id}/pdf',topdf,methods=['POST']),Route('/api/update',update,methods=['POST']),Route('/api/state',state),Route('/api/upload',upload,methods=['POST']),Route('/api/import',imp,methods=['POST']),Route('/api/job/{id}',job),Route('/api/match/{id}',match,methods=['GET','DELETE']),Route('/api/match/{id}/replay/{n:int}',replay),
  Route('/api/match/{id}/ai',ai,methods=['GET','POST']),Route('/api/match/{id}/chat',chat,methods=['POST']),Route('/api/match/{id}/op',op,methods=['POST']),Route('/api/match/{id}/decide',decisions,methods=['GET','POST']),Route('/api/match/{id}/pro',setpro,methods=['POST']),Route('/api/match/{id}/compare',comparison),Route('/api/homework',homework,methods=['GET','POST']),Route('/api/match/{id}/date',setdate,methods=['POST']),Route('/api/match/{id}/views',views,methods=['POST']),Route('/api/config',config,methods=['POST']),Route('/api/config/test',cfgtest,methods=['POST']),Route('/api/trends',trends,methods=['GET','POST']),Mount('/static',StaticFiles(directory=APP/'static'))]
 app=Guard(Starlette(routes=R,exception_handlers={ValueError:onerr,json.JSONDecodeError:onerr}))
 def main():
