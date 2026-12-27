@@ -6,7 +6,7 @@ from starlette.responses import JSONResponse, FileResponse, Response, StreamingR
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 import uvicorn
-import llm, metrics, decide, pro, pdf
+import llm, metrics, decide, pro, pdf, team
 ROOT=Path(__file__).resolve().parent.parent; APP=ROOT/'app'; DATA=ROOT/'data'; MAT=DATA/'matches'; INBOX=ROOT/'demo放这里'; UP=DATA/'upload'
 for d in (MAT,INBOX,UP): d.mkdir(parents=True,exist_ok=True)
 CFG=ROOT/'config.json'; JOBS={}; PORT=int(os.environ.get('CS2_PORT','8730')); PARSE=asyncio.Semaphore(1); TASKS=set()
@@ -297,20 +297,26 @@ async def decisions(q):
         for k,v in tmp.get('usage',{}).items(): u[k]=(u.get(k,0)+v) if k!='unknown' else True
         wj(f,dk); st=d
     return ok(full(x))
-def reportdata(mid,pid):
+def whole(m):
+    """整场分析。旧版本解析的比赛可能缺字段，缺了就返回 None，页面会写明"""
+    try: return team.analyze(m)
+    except (KeyError,TypeError,IndexError): return None
+def reportdata(mid,pid,unset=False):
     """导出用的全部内容，只读不写。没答的决策题不放，免得剧透；玩家写的对队友的看法也不放，免得发给别人时尴尬"""
     m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None
     if i is None: return None
+    M=(rj(APP/'static'/'map_data.json',{}) or {}).get(m['map'])
+    if unset: return dict(m=m,me=i,ai={},map=M,team=whole(m),at=int(time.time()))   # 没选复盘对象：不带任何人的个人内容
     raw=rj(aifile(mid,pid)) or {}; a=present(m,i,raw); a.pop('usage',None); a.pop('models',None)
     if a.get('verdict'): a['verdict'].pop('views',None)
     vw=raw.get('views') or {}; a['views']=bool(vw.get('players') or vw.get('note')); st=raw.get('decide') or {}; dec=None
     if st.get('ans') and st.get('list'):
         rd=decset(mid,pid,m,i,st)[1]; L=[x for x in st['list'] if x['id'] in st['ans'] and rd(x['r'])]; dec=dict(items=[decfull(m,i,st,rd,x) for x in L],left=len(st['list'])-len(L))
     v=versus(m,i); m['homework']=hwdone(m,i)
-    return dict(m=m,me=i,ai=a,dec=dec,suggest=metrics.suggest(m,i),pro=dict(n=len(v['pros']),groups=[{k:x for k,x in g.items() if k not in('you','pro')} for g in v['groups']]),map=(rj(APP/'static'/'map_data.json',{}) or {}).get(m['map']),at=int(time.time()))
+    return dict(m=m,me=i,ai=a,dec=dec,suggest=metrics.suggest(m,i),pro=dict(n=len(v['pros']),groups=[{k:x for k,x in g.items() if k not in('you','pro')} for g in v['groups']]),map=M,at=int(time.time()))
 async def report(q):
     """打印页。数据直接写进页面，浏览器载入完就能打印，不用等接口"""
-    d=await asyncio.to_thread(reportdata,q.query_params.get('id',''),q.query_params.get('player',''))
+    d=await asyncio.to_thread(reportdata,q.query_params.get('id',''),q.query_params.get('player',''),bool(q.query_params.get('unset')))
     if not d: return bad('找不到这场比赛或这名玩家',404)
     j=json.dumps(d,ensure_ascii=False).replace('<','\\u003c')   # 昵称里有 </script> 也不会跑出去
     return Response((APP/'static'/'report.html').read_text(encoding='utf-8').replace('__DATA__',j),media_type='text/html',headers={'Cache-Control':'no-store'})

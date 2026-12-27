@@ -3,7 +3,7 @@
 import sys, json, gzip, asyncio, re
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent; sys.path.insert(0,str(ROOT/'app')); sys.path.insert(0,str(ROOT/'dev'))
-import llm, audit_ai, decide, pro
+import llm, audit_ai, decide, pro, team
 CFG={**llm.DEFAULT,'base_url':'http://127.0.0.1:8899','api_key':'test'}; BAD=[]
 def t(name,ok,got=''):
     print('OK  ' if ok else 'FAIL',name,'' if ok else got)
@@ -72,6 +72,17 @@ def quiz(f,m,me):
         if not 2<=len(q['options'])<=4: bad.append('选项数不对')
         if not decide.reveal(m,rep,me,x)['truth']: bad.append('没有揭晓敌人位置')
     t(f"决策题不泄题（{m['players'][me]['name']}，{len(L)} 题）",not bad,set(bad)); return L,rd
+def whole(m):
+    """整场分析：两队的数要互相对得上，结论里的回合要真有其事"""
+    Z=team.analyze(m); a,b=Z['teams']; n=len(m['rounds']); bad=[]
+    if [sum(d['side'][s][0] for s in d['side']) for d in(a,b)]!=m['score'] or any(sum(d['side'][s][1] for s in d['side'])!=n for d in(a,b)): bad.append('阵营胜场和比分不一致')
+    if a['full'][1]!=b['full'][1] or a['full'][0]+b['full'][0]!=a['full'][1]: bad.append('全起对全起不一致')
+    if (a['fk'],a['fd'])!=([b['fd'][1]-b['fd'][0],b['fd'][1]],[b['fk'][1]-b['fk'][0],b['fk'][1]]): bad.append('首杀两边不一致')
+    if any(x['plant'][1]!=y['retake'][1] or x['plant'][0]+y['retake'][0]!=x['plant'][1] for x,y in((a,b),(b,a))): bad.append('下包和回防不一致')
+    if any(sum(v[1] for v in d['site'].values())!=d['side']['T'][1] for d in(a,b)): bad.append('进攻选点总数不对')
+    if any(r['winteam']==q for q,d in enumerate((a,b)) for r in m['rounds'] if r['n'] in d['blown']): bad.append('领先被翻的回合其实赢了')
+    if any(m['rounds'][x['r']-1]['winteam']!=x['q'] or x['me']>=x['foe'] for x in Z['turning']): bad.append('翻盘回合不对')
+    t('整场分析两队数字对得上',not bad,bad)
 def versus(fs):
     """两场同图时，互相当职业参考，检查对照"""
     M=[(json.loads(f.read_text(encoding='utf-8')),lambda n,f=f:json.loads(gzip.decompress((f.parent/'replay'/f'{n}.json.gz').read_bytes()))) for f in fs]
@@ -115,6 +126,7 @@ def main():
         m=json.loads(f.read_text(encoding='utf-8')); print('\n'+m['mapzh'],m['score'])
         if not (m.get('verdict') and 'tp' in m['verdict'][0]): print('跳过：旧版本解析的比赛'); continue
         for me in (m['verdict'][0]['p'],m['verdict'][-1]['p']): unit(m,me)
+        whole(m)
         for me in range(len(m['players'])): quiz(f,m,me)
         asyncio.run(flow(f,m,m['verdict'][0]['p']))
     versus(fs)

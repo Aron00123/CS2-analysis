@@ -18,8 +18,8 @@ async def main():
             for q in {m['players'][0]['id'],m['players'][-1]['id'],st['config']['me']}&{q['id'] for q in m['players']}:
                 await g.goto(f"{B}report?id={x['id']}&player={q}"); s=await g.evaluate("document.documentElement.dataset.ready?document.body.innerText:''")
                 if not s or any(z in s for z in('undefined','NaN','[object')): print('打印页不对',x['id'],q); bad+=1
-                await g.goto(f"{B}report?id={x['id']}&player={q}&unset=1"); u=await g.evaluate("[...document.querySelectorAll('h2.part')].map(e=>e.innerText).join()")
-                if '最该改的问题' in u or '你的数据' not in u: print('没选人时内容不对',x['id'],q); bad+=1
+                await g.goto(f"{B}report?id={x['id']}&player={q}&unset=1"); u=await g.evaluate("[...document.querySelectorAll('h2.part')].map(e=>e.innerText).join()+(/你(?!们)|本队|undefined|NaN/.test(document.body.innerText.replace(/怎么看这份报告[^]*/,''))?'漏了':'')")
+                if '漏了' in u or '最该改的问题' in u or not all(z in u for z in('胜负原因','两队对比','战术问题和改法','逐回合摘要')): print('没选人时内容不对',x['id'],q); bad+=1
                 r=await g.evaluate(f"fetch('/api/match/{x['id']}/pdf?player={q}',{{method:'POST',headers:{{'X-CS2':'1'}}}}).then(async r=>[r.status,(await r.text()).slice(0,60)])")
                 if r[0]!=200 or not r[1].startswith('%PDF'): print('PDF 没生成',x['id'],q,r); bad+=1
         print(err or '没有脚本错误'); await b.close(); sys.exit(bool(err or bad))

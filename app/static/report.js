@@ -5,6 +5,26 @@
  document.title=pdfName(m,me,s,res);
  const part=(t,h,small='')=>{if(h)out.push(`<h2 class="part">${t}${small?`<small>${small}</small>`:''}</h2>${h}`)},sec=(t,h)=>h?`<div class="sec"><h2>${t}</h2>${h}</div>`:'',weak=x=>x?.check==='weak'?`<span class="weak">依据不足，${esc(x.check_note||'')}</span>`:'',ev=x=>arr(x?.evidence).map(chip).join('')+weak(x);
 
+ const done=()=>{document.documentElement.dataset.ready=1;if(new URLSearchParams(location.search).get('print'))addEventListener('load',()=>setTimeout(print,200))};
+ /* 没选复盘对象：页面会默认拿 Rating 最高的人顶上，但那不是用户，所以只讲整场，不出现“你”和“本队” */
+ if(new URLSearchParams(location.search).get('unset')){const N=['A 队','B 队'],w=m.score[0]===m.score[1]?'打平':`${N[m.score[0]>m.score[1]?0:1]}获胜`;document.title=pdfName(m,null);
+  const Z=D.team,rs=n=>`第 ${n} 回合`,wr=([w,n])=>n?`${w}/${n}<span class="mut sm">　${Math.round(100*w/n)}%</span>`:'没有',sides=['T','CT'];
+  out.push(`<h1>${esc(m.mapzh)}　A 队 ${m.score[0]}:${m.score[1]} B 队</h1><p class="mut">${w}${m.mtime?`　比赛日期：${day(m.mtime)}`:''}　导出日期：${day(D.at)}</p>${m.warn.map(x=>`<p class="warn">${esc(x)}</p>`).join('')}<div style="margin-top:10px">${strip(m,0,0,N)}</div>`);
+  if(Z){part('胜负原因',Z.why.length?`<ul>${Z.why.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:'<p>两队各项数据都很接近，看不出单一原因，要看下面的关键回合。</p>','只列两队差得明显的，按差距大小排');
+   const T=Z.teams,row=(n,f,tip='')=>`<tr><td class="l">${n}${tip?`<span class="mut sm">　${tip}</span>`:''}</td><td>${f(T[0])}</td><td>${f(T[1])}</td></tr>`,of=k=>d=>wr(d[k]);
+   part('两队对比',`<div class="sec keep"><table><tr><th class="l">赢的回合 / 总回合</th><th>A 队</th><th>B 队</th></tr>${sides.map(k=>row(`${k} 方`,d=>wr(d.side[k]))).join('')}${row('手枪局',of('pistol'))}${row('双方都全起',of('full'))}${row('自己没全起、对方全起',of('under'))}${row('拿到首杀',of('fk'))}${row('先丢人',of('fd'))}${row('领先过两人以上',of('up'))}${row('T 方下包后',of('plant'))}${row('CT 方被下包后',of('retake'))}${row('T 方打 A 点',d=>wr(d.site.A))}${row('T 方打 B 点',d=>wr(d.site.B))}${row('T 方没能进点',d=>wr(d.site['-']))}</table></div>
+   <div class="sec keep"><table><tr><th class="l">配合和道具</th><th>A 队</th><th>B 队</th></tr>${row('阵亡后被队友补掉',of('trade'))}${row('有效闪光',of('flash'),'闪白敌人 1.1 秒以上')}${row('闪到队友',d=>d.fl_tm+' 人次')}${row('道具伤害',d=>d.ud)}${row('每次阵亡剩余道具',d=>'$'+d.unused)}${row('残局获胜',of('clutch'),'队里只剩一个人时')}</table></div>`);
+   part('战术问题和改法',[0,1].map(q=>`<div class="sec"><h2>${N[q]}</h2>${Z.points[q].map(x=>`<div class="prob"><h3>${esc(x.title)} <span class="tag">${esc(x.kind)}</span></h3><dl><dt>表现</dt><dd>${esc(x.text)}</dd><dt>怎么改</dt><dd>${esc(x.fix)}</dd></dl></div>`).join('')||'<p>没有哪一项明显落后。</p>'}</div>`).join(''),'程序按规则挑的，阈值是经验值');
+   part('关键回合',Z.turning.map(x=>`<div class="play"><h3>${rs(x.r)}，${N[x.q]}翻盘</h3><p>最难的时候 ${x.me} 打 ${x.foe}${x.planted?'，包已经下了':''}，胜率只有约 ${x.w}%，最后${N[x.q]}赢下（${esc(x.reason)}）。${x.who.length?`之后的击杀：${x.who.map(([p,n])=>`${P(p)} ${n} 个`).join('、')}。`:''}</p></div>`).join(''),'人数落后还赢下的回合，胜率是粗略推算')}
+  else out.push('<p class="note">这场是旧版本解析的，数据不全，做不了整场分析。把 demo 重新拖进来一次就有。</p>');
+  const col={T:'#e3a21c',CT:'#5aa6f5'},dm=q=>m.kills.filter(k=>k.vp&&m.players[k.v].team===q).map(k=>({p:k.vp,go:'',tip:'',c:col[sideOf(m,m.rounds[k.r-1],k.v)]}));
+  part('两队都倒在哪',`<div class="maps">${await mapPts(m,dm(0),'A 队','')}${await mapPts(m,dm(1),'B 队','')}</div>${Z?`<p style="margin-top:8px">${[0,1].map(q=>`<b>${N[q]}：</b>${Z.teams[q].spots.slice(0,3).map(x=>`${x.side} 方${/^[A-Z]/.test(x.pos)?' ':''}${esc(x.pos)} ${x.n} 次`).join('、')}`).join('；')}。</p>`:''}`,'黄点是当 T 时，蓝点是当 CT 时');
+  const vd=m.verdict?.[0]?.pos?m.verdict:null,duty=(v,k)=>v?.pos?.[k]?.role?esc(v.pos[k].role):'认不出';
+  part('选手',[0,1].map(k=>`<div class="sec keep">${board(m,-1,k,N[k])}</div>`).join('')+(vd?`<div class="sec keep"><h2>实际职责</h2><table><tr><th class="l">选手</th><th class="l">T 方</th><th class="l">CT 方</th><th>首杀/首死</th><th>补枪</th><th>残局获胜</th></tr>${[0,1].flatMap(q=>vd.filter(v=>v.team===q)).map(v=>{const x=m.players[v.p];return`<tr><td class="l">${esc(x.name)} <span class="mut sm">${N[v.team]}</span></td><td class="l">${duty(v,'T')}</td><td class="l">${duty(v,'CT')}</td><td>${x.basic.ok}/${x.basic.od}</td><td>${x.basic.tr_me}</td><td>${x.clutch.filter(c=>c.win).length}/${x.clutch.length}</td></tr>`}).join('')}</table><p class="sm mut">按实际走位和接敌顺序认的，不是队里商量的分工。</p></div>`:'')+sec('高光时刻',[...(m.highlights||[])].sort((x,y)=>y.val-x.val).slice(0,5).map(h=>`<div class="play"><p><b>${P(h.p)}</b>（${N[m.players[h.p].team]}），${rs(h.r)}：${esc(h.text)}。</p></div>`).join('')));
+  part('逐回合摘要',m.rounds.map(r=>{const e=r.eco[0],f=r.eco[1],k=Z?.rounds[r.n]?.fk,bl=Z&&[0,1].find(q=>Z.teams[q].blown.includes(r.n));return`<div class="rd"><div><b>${rs(r.n)}</b> <b>${N[r.winteam]}赢</b><br><span class="mut sm">${r.after?r.after.join(':'):''}</span></div><div><p>${esc(r.reason)}。<span class="mut">A 队 ${e.side} ${esc(e.buy)}，B 队 ${f.side} ${esc(f.buy)}。</span>T 方打法：${esc(r.label)}${r.contact!=null?`，开局 ${r.contact} 秒后首次交火`:''}。${k?`首杀：${P(k[0])} 用${sp(esc(k[2]))}击杀 ${P(k[1])}。`:''}${bl!=null&&bl!==false?`<span class="loss">${N[bl]}曾领先两人以上，没收住。</span>`:''}</p></div></div>`}).join(''));
+  part('怎么看这份报告','<ul><li>还没选复盘对象，所以这份只讲整场，不评价某一个人该怎么改。在比赛页右上角选好人再导出，会多出个人数据、最该改的问题、关键决策和每一次死亡。</li><li>数字和结论都由程序按规则算，没有用 AI。Rating、胜率、打法标签和职责是推算的，有误差。一场比赛样本有限，百分比只能说明这一场。</li><li>录像里看不到报点、指挥和临场沟通，所以报告里不评价这些。</li><li>A 队、B 队只是为了区分两边，比分带上排是 A 队。</li><li>比赛日期默认取自 demo 文件时间，不准的话可以在比赛页改。</li></ul>');
+  app.innerHTML=out.join('');return done()}
+
  /* 开头 */
  const nr=Object.keys(A.rounds||{}).length;
  out.push(`<h1>${esc(m.mapzh)}　<span class="${res==='胜'?'win':res==='负'?'loss':''}">${res} ${s[0]}:${s[1]}</span></h1><p class="mut">复盘对象：<b>${P(me)}</b>（文中的“你”）${m.mtime?`　比赛日期：${day(m.mtime)}`:''}　导出日期：${day(D.at)}</p>${m.warn.map(w=>`<p class="warn">${esc(w)}</p>`).join('')}<div style="margin-top:10px">${strip(m,my,0)}</div>
@@ -13,9 +33,7 @@
 
  /* 问题和作业 */
  const hw=m.homework||[],goal=h=>`${h.low?'不超过':'至少'} ${h.target}${h.unit}`;
- // 没选复盘对象时，页面默认拿 Rating 最高的人顶上，那个人的问题不是用户的，不放
- const unset=new URLSearchParams(location.search).get('unset');if(unset)left.push('最该改的问题：还没选复盘对象，在比赛页右上角选好再导出就有');
- else part('最该改的问题',M?arr(M.problems).map(x=>probHtml(x)).join(''):D.suggest.map(x=>`<div class="hwr"><b>${esc(x.label)}</b><span>现在 ${x.base}${x.unit}，建议目标${goal(x)}</span></div>`).join(''),M?'':'程序按数据挑的');
+ part('最该改的问题',M?arr(M.problems).map(x=>probHtml(x)).join(''):D.suggest.map(x=>`<div class="hwr"><b>${esc(x.label)}</b><span>现在 ${x.base}${x.unit}，建议目标${goal(x)}</span></div>`).join(''),M?'':'程序按数据挑的');
  if(hw.length||M?.followup)part('上次作业',hw.map(h=>`<div class="hwr"><b class="${h.ok?'win':h.better?'warn':'loss'}">${h.ok?'达标':h.better?'有进步':'没改'}</b><span>${esc(h.label)}：布置时 ${h.base}${h.unit}，这场 <b>${h.v}${h.unit}</b>，目标${goal(h)}</span></div>`).join('')+(M?.followup?`<p>${esc(M.followup)}</p>`:''));
  if(M)part('打法、对手和优势',`<div class="g2">${aiBlock('本队 T 方',M.our_t)}${aiBlock('本队 CT 方',M.our_ct)}</div>${sec('对手的习惯',arr(M.enemy).map(x=>find(x,x.counter?`<br><span class="mut">怎么针对：</span>${esc(x.counter)}`:'')).join(''))}${sec('你的优势',arr(M.strengths).map(x=>find(x)).join(''))}${aiBlock('枪法',M.aim)}${aiBlock('道具',M.utility)}${aiBlock('经济',M.economy)}`);
 
@@ -24,13 +42,13 @@
  if(!D.dec)left.push('关键决策：还没有答过题');else if(D.dec.left)left.push(`关键决策里还没答的 ${D.dec.left} 题：放进来会剧透`);
 
  /* 数据 */
- const sp={},De=m.deaths.filter(d=>d.v===me),K=m.kills.filter(k=>k.a===me&&!k.tk&&!k.su&&k.ap),Vk=m.kills.filter(k=>k.v===me&&k.vp);De.forEach(d=>{const k=d.side+' 方 '+d.pos;sp[k]=(sp[k]||0)+1});
+ const spot={},De=m.deaths.filter(d=>d.v===me),K=m.kills.filter(k=>k.a===me&&!k.tk&&!k.su&&k.ap),Vk=m.kills.filter(k=>k.v===me&&k.vp);De.forEach(d=>{const k=d.side+' 方 '+d.pos;spot[k]=(spot[k]||0)+1});
  const vd=m.verdict?.find(v=>v.p===me);
  part('你的数据',`<div class="sec keep"><h2>和全场 10 人比</h2>${Object.keys(METRIC).map(k=>dist(m,me,k,q=>q.aim[k])).join('')}<p class="sm mut" style="margin-top:4px">越靠右越好，紫点是你。预瞄样本 ${a.cross_n} 次，反应样本 ${a.react_n} 次，都是按地图模型逐帧推算的，样本少于 10 次只能参考。</p></div>
  <div class="sec keep"><h2>T 方和 CT 方</h2><table><tr><th class="l">阵营</th><th>回合</th><th>击杀/死亡</th><th>ADR</th><th>KAST</th><th>急停合格</th><th>预瞄偏差</th><th>有效闪光</th><th>每次死亡剩余道具</th></tr>${['T','CT'].map(k=>{const x=p.sides[k];return`<tr><td class="l">${k}</td><td>${x.basic.rounds}</td><td>${x.basic.k}/${x.basic.d}</td><td>${x.basic.adr}</td><td>${x.basic.kast}%</td><td>${n1(x.aim.stop_ok,'%')}</td><td>${n1(x.aim.cross,'°')}</td><td>${x.util.fl_good}/${x.util.flash}</td><td>$${x.util.unused_avg}</td></tr>`}).join('')}</table></div>
  <div class="sec keep"><h2>道具</h2><p>扔了 ${u.flash} 颗闪光，${u.fl_good} 颗有效（闪白敌人 1.1 秒以上），闪白敌人 ${u.fl_en} 人次、队友 ${u.fl_tm} 人次。手雷 ${u.he} 颗，平均伤害 ${u.he_avg}；燃烧弹 ${u.fire} 颗，平均伤害 ${u.fire_avg}。${u.unused_n?`<span class="warn">${u.deaths} 次死亡里有 ${u.unused_n} 次，身上还剩 $500 以上的道具没用。</span>`:''}</p></div>
  ${vd?.pos?`<div class="sec"><h2>这场的职责</h2>${['T','CT'].map(k=>posHtml(k,vd.pos[k])).join('')}<p class="sm mut">按实际走位和接敌顺序认的，不是你们商量的分工。</p></div>`:''}${p.eco_flags?.length?sec('买枪上值得留意的回合',`<p>${p.eco_flags.map(f=>`第 ${f.r} 回合${esc(f.flag)}`).join('；')}。</p>`):''}`);
- if(De.length)part('你的每一次死亡',`<div class="g2"><div class="sec"><h2>主要死因</h2>${bars(p.death_tags.map(([k,n])=>[k,n,n+' 次']),1)}</div><div class="sec"><h2>死得最多的点位</h2>${bars(Object.entries(sp).sort((x,y)=>y[1]-x[1]).slice(0,6).map(([k,n])=>[k,n,n+' 次']),1)}</div></div><p>你附近有队友阵亡 ${b.tr_op} 次，5 秒内你补掉 ${b.tr_me} 次，全队补掉 ${b.tr_team} 次。你阵亡后被补 ${b.traded} 次，没人补 ${b.untraded} 次。</p>
+ if(De.length)part('你的每一次死亡',`<div class="g2"><div class="sec"><h2>主要死因</h2>${bars(p.death_tags.map(([k,n])=>[k,n,n+' 次']),1)}</div><div class="sec"><h2>死得最多的点位</h2>${bars(Object.entries(spot).sort((x,y)=>y[1]-x[1]).slice(0,6).map(([k,n])=>[k,n,n+' 次']),1)}</div></div><p>你附近有队友阵亡 ${b.tr_op} 次，5 秒内你补掉 ${b.tr_me} 次，全队补掉 ${b.tr_team} 次。你阵亡后被补 ${b.traded} 次，没人补 ${b.untraded} 次。</p>
  <div class="maps" style="margin:10px 0 14px">${await mapPts(m,Vk.map(k=>({p:k.vp,go:'',tip:''})),'你死在哪','#ff7a6d')}${await mapPts(m,K.map(k=>({p:k.ap,go:'',tip:''})),'你击杀时站在哪','#5fd08a')}</div>
  <table><thead><tr><th class="l">回合</th><th class="l">时间</th><th class="l">位置</th><th class="l">被谁击杀</th><th class="l">原因</th><th class="l">细节</th></tr></thead>${De.map(d=>{const i=d.info,x=[];if(i.hp<100)x.push(`交火时 ${i.hp} 血`);if(i.shots!=null)x.push(i.shots?`开 ${i.shots} 枪中 ${i.hits}`:'没开枪');if(i.dist)x.push(`距离 ${i.dist} 米`);x.push(`${i.alive[0]} 打 ${i.alive[1]}`);return`<tr><td class="l">${d.r} <span class="mut sm">${d.side}</span></td><td class="l">${esc(d.clock)}</td><td class="l">${esc(d.pos)}</td><td class="l wrap">${d.a==null?'':P(d.a)+' '}<span class="mut sm">${esc(d.w)}${d.hs?' 爆头':''}</span></td><td class="l wrap">${d.tags.map((t,j)=>`<span class="tag ${j?'':'k'}">${esc(t)}</span>`).join('')}${d.first?'<span class="tag">本回合首死</span>':''}</td><td class="l wrap sm mut">${[...x,...d.notes].map(esc).join('，')}</td></tr>`}).join('')}</table>`,'死因由固定规则判断，加粗框的是主因');
 
@@ -59,6 +77,5 @@
 
  left.push('2D 回放、每颗道具的明细、完整时间线、每回合装备和追问记录：在工具里看');if(A.views)left.push('你写的对队友的看法，以及 AI 对它的回应：只留在工具里');
  part('怎么看这份报告',`<ul><li>数字都由程序从录像里算，AI 只负责解读。Rating、胜率、预瞄偏差、反应时间、死因和职责是推算的，有误差。</li><li>标着「依据不足」「数字存疑」或「说法存疑」的地方，是程序觉得和录像对不上，别太当真。没标的也只说明出处对得上，判断对不对要看回放。</li><li>「▸ 第 5 回合 1:23 击杀」这样的小字是依据，可以到工具的 2D 回放里找到那一刻。</li><li>比赛日期默认取自 demo 文件时间，不准的话可以在比赛页改。</li></ul><h3>没有收进来的</h3><ul>${left.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`);
- app.innerHTML=out.join('');document.documentElement.dataset.ready=1;
- if(new URLSearchParams(location.search).get('print'))addEventListener('load',()=>setTimeout(print,200));
+ app.innerHTML=out.join('');done();
 })().catch(e=>{app.innerHTML=`<h1>报告没有生成</h1><p>${esc(e.message)}</p>`;document.documentElement.dataset.fail=1});
