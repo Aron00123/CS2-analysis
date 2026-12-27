@@ -319,7 +319,7 @@ async def topdf(q):
     mid=q.path_params['id']; pid=q.query_params.get('player',''); m=rj(mdir(mid)/'analysis.json')
     if not m or pick(m,pid) is None: return bad('找不到这场比赛或这名玩家',404)
     try:
-        async with PDFL: b=await asyncio.to_thread(pdf.make,f'http://127.0.0.1:{PORT}/report?id={mid}&player={pid}')
+        async with PDFL: b=await asyncio.to_thread(pdf.make,f'http://127.0.0.1:{PORT}/report?id={mid}&player={pid}'+('&unset=1' if q.query_params.get('unset') else ''))
     except pdf.PDFError as e: return bad(str(e),500)
     return Response(b,media_type='application/pdf',headers={'Cache-Control':'no-store'})
 async def chat(q):

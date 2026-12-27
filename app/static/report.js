@@ -13,7 +13,9 @@
 
  /* 问题和作业 */
  const hw=m.homework||[],goal=h=>`${h.low?'不超过':'至少'} ${h.target}${h.unit}`;
- part('最该改的问题',M?arr(M.problems).map(x=>probHtml(x)).join(''):D.suggest.map(x=>`<div class="hwr"><b>${esc(x.label)}</b><span>现在 ${x.base}${x.unit}，建议目标${goal(x)}</span></div>`).join(''),M?'':'程序按数据挑的');
+ // 没选复盘对象时，页面默认拿 Rating 最高的人顶上，那个人的问题不是用户的，不放
+ const unset=new URLSearchParams(location.search).get('unset');if(unset)left.push('最该改的问题：还没选复盘对象，在比赛页右上角选好再导出就有');
+ else part('最该改的问题',M?arr(M.problems).map(x=>probHtml(x)).join(''):D.suggest.map(x=>`<div class="hwr"><b>${esc(x.label)}</b><span>现在 ${x.base}${x.unit}，建议目标${goal(x)}</span></div>`).join(''),M?'':'程序按数据挑的');
  if(hw.length||M?.followup)part('上次作业',hw.map(h=>`<div class="hwr"><b class="${h.ok?'win':h.better?'warn':'loss'}">${h.ok?'达标':h.better?'有进步':'没改'}</b><span>${esc(h.label)}：布置时 ${h.base}${h.unit}，这场 <b>${h.v}${h.unit}</b>，目标${goal(h)}</span></div>`).join('')+(M?.followup?`<p>${esc(M.followup)}</p>`:''));
  if(M)part('打法、对手和优势',`<div class="g2">${aiBlock('本队 T 方',M.our_t)}${aiBlock('本队 CT 方',M.our_ct)}</div>${sec('对手的习惯',arr(M.enemy).map(x=>find(x,x.counter?`<br><span class="mut">怎么针对：</span>${esc(x.counter)}`:'')).join(''))}${sec('你的优势',arr(M.strengths).map(x=>find(x)).join(''))}${aiBlock('枪法',M.aim)}${aiBlock('道具',M.utility)}${aiBlock('经济',M.economy)}`);
 
