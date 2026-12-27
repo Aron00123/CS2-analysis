@@ -18,7 +18,7 @@ def audit(m,me,st,folder=None):
     bk=llm.Book(m,me); L=[]; R={v['p']:{(q or {}).get('role') for q in (v.get('pos') or {}).values()} for v in m.get('verdict') or []}
     full=bk.head()+'\n'+bk.me_stats()+'\n'+bk.duties()+'\n'.join(bk.round(r) for r in m['rounds'])
     parts=[(f'第 {n} 回合',copy.deepcopy(o),int(n),bk.head()+bk.duties()+bk.round(m['rounds'][int(n)-1])) for n,o in (st.get('rounds') or {}).items()]
-    if st.get('match'): parts.append(('整场',copy.deepcopy(st['match']),None,full+'\n'.join(str(x['v']) for x in llm.MT.options(m,me))))
+    if st.get('match'): parts.append(('整场',copy.deepcopy(st['match']),None,full+'\n'.join(str(x['v']) for x in ([] if me<0 else llm.MT.options(m,me)))))
     if st.get('verdict') and m.get('verdict'): parts.append(('功过',copy.deepcopy(st['verdict']),None,llm.verdict_text(bk)))
     Q={x['id']:x for x in (st.get('decide') or {}).get('list') or []}; dq={}
     for i,a in ((st.get('decide') or {}).get('ans') or {}).items():   # 决策题讲解
@@ -44,7 +44,7 @@ def audit(m,me,st,folder=None):
 def main():
     d=Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'data'/'matches'; n=0
     for f in sorted(d.glob('*/ai_*.json')):
-        m=json.loads((f.parent/'analysis.json').read_text(encoding='utf-8')); st=json.loads(f.read_text(encoding='utf-8')); me=next((i for i,p in enumerate(m['players']) if p['id']==f.stem[3:]),None)
+        m=json.loads((f.parent/'analysis.json').read_text(encoding='utf-8')); st=json.loads(f.read_text(encoding='utf-8')); me=-1 if f.stem=='ai_all' else next((i for i,p in enumerate(m['players']) if p['id']==f.stem[3:]),None)
         if me is None or not any(st.get(k) for k in('rounds','match','verdict','decide')): continue
         n+=1; L=audit(m,me,st,f.parent); print(f"\n{f.parent.name}/{f.name}（{m['mapzh']}）：{len(L)} 处")
         for k in('依据','数字','说法','空话','职责'):

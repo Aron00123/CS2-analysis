@@ -83,6 +83,18 @@ def whole(m):
     if any(r['winteam']==q for q,d in enumerate((a,b)) for r in m['rounds'] if r['n'] in d['blown']): bad.append('领先被翻的回合其实赢了')
     if any(m['rounds'][x['r']-1]['winteam']!=x['q'] or x['me']>=x['foe'] for x in Z['turning']): bad.append('翻盘回合不对')
     t('整场分析两队数字对得上',not bad,bad)
+async def flow_all(m):
+    st={}; no=lambda *a:None; await llm.run_match(CFG,m,-1,st,no,no); await llm.run_verdict(CFG,m,-1,st,no,no); v=llm.present(m,-1,st); M=v['match']; bk=llm.Book(m,-1)
+    tx=bk.head()+bk.me_stats()+bk.duties()+''.join(bk.duties(bk.side(r))+bk.round(r) for r in m['rounds'])+llm.verdict_text(bk)+llm.verdict_fmt(bk).replace('不要出现“你”','')
+    t('整场的规则都换掉了',not re.search(r'\{me\}|复盘对象|玩家做复盘|“你”的次数',llm.sysmsg(bk)))
+    t('整场资料里没有你和我方',not re.search(r'你|我方|敌方|本队',tx),re.findall(r'.{0,15}(?:你|我方|敌方|本队).{0,15}',tx)[:3]); t('整场 AI 有结果',len(v['rounds'])==len(m['rounds']) and bool(M['a']['problems'] and M['b']['t']['text'] and v['verdict']['players']))
+    t('整场结果里代号都换回昵称',not re.search(r'(?<![A-Za-z0-9])P(?:10|[1-9])(?!\d)',json.dumps([v['match'],v['rounds']],ensure_ascii=False)))
+    t('整场照抄资料不误报',not any(z.get('num_note') for ln in (bk.head()+'\n'+bk.me_stats()).split('\n') for z in [dict(text=ln)] if bk.check(z,None,bk.head()+bk.me_stats())),'')
+    t('整场里写“你”会标出','你' in M['utility'].get('fact_note',''),M['utility']); t('整场说错谁赢会标出','其实是' in M['key_rounds'][1].get('fact_note',''),M['key_rounds'][1]); t('整场编造数字会标出','98.7%' in M.get('num_note','')); t('整场单回合例子不算规律',M['b']['problems'][0]['check']=='weak' and M['a']['problems'][0]['check']=='ok',M['b']['problems'])
+    c=next(k for k,i in bk.idx.items() if m['players'][i]['team']==1); z=dict(text=f'A 队的 {c} 倒下'); bk.doubts(z); t('整场把人算错队会标出','不是 A 队的' in z.get('fact_note',''),z); z=dict(text=f'B 队的 {c} 倒下'); bk.doubts(z); t('整场人和队对得上不标','fact_note' not in z,z)
+    last=None
+    async for x in llm.chat(CFG,m,-1,st,[],'两队谁的道具好',{}): last=x
+    t('整场追问能用',bool(last.get('done'))); t('整场结果能检查',any(k=='数字' for k,_,_ in audit_ai.audit(m,-1,st)))
 def versus(fs):
     """两场同图时，互相当职业参考，检查对照"""
     M=[(json.loads(f.read_text(encoding='utf-8')),lambda n,f=f:json.loads(gzip.decompress((f.parent/'replay'/f'{n}.json.gz').read_bytes()))) for f in fs]
@@ -128,7 +140,7 @@ def main():
         for me in (m['verdict'][0]['p'],m['verdict'][-1]['p']): unit(m,me)
         whole(m)
         for me in range(len(m['players'])): quiz(f,m,me)
-        asyncio.run(flow(f,m,m['verdict'][0]['p']))
+        asyncio.run(flow(f,m,m['verdict'][0]['p'])); asyncio.run(flow_all(m))
     versus(fs)
     print('\n全部通过' if not BAD else f'\n{len(BAD)} 项不对：{BAD}'); sys.exit(bool(BAD))
 if __name__=='__main__': main()

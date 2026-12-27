@@ -22,6 +22,7 @@ def mdir(i):
     if not re.fullmatch(r'[0-9a-f]{14}',i): raise ValueError
     return MAT/i
 def bg(c): t=asyncio.create_task(c); TASKS.add(t); t.add_done_callback(TASKS.discard); return t
+def pickai(m,pid): return -1 if pid=='all' else pick(m,pid)   # 整场 AI 分析用 all，存成 ai_all.json，和个人的互不影响
 def pick(m,pid): return next((i for i,p in enumerate(m['players']) if p['id']==str(pid)),None)
 
 def summary(m):
@@ -146,10 +147,10 @@ async def cfgtest(q):
     try: await llm.test(c); return ok({'ok':True})
     except llm.LLMError as e: return bad(str(e))
 def aifile(mid,pid): 
-    if not re.fullmatch(r'\d{1,20}',str(pid)): raise ValueError
+    if not re.fullmatch(r'\d{1,20}|all',str(pid)): raise ValueError
     return mdir(mid)/f'ai_{pid}.json'
 async def ai(q):
-    mid=q.path_params['id']; pid=q.query_params.get('player',''); m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None
+    mid=q.path_params['id']; pid=q.query_params.get('player',''); m=rj(mdir(mid)/'analysis.json'); i=pickai(m,pid) if m else None
     if i is None: return bad('找不到这名玩家',404)
     f=aifile(mid,pid); st=rj(f) or {}
     if q.method=='GET':
@@ -158,6 +159,7 @@ async def ai(q):
     c=cfg()
     if not c['api_key']: return bad('还没有填 API 密钥，请先到「设置」里填写')
     if any(j['kind']=='ai' and j.get('key')==(mid,pid) and j['state']=='run' for j in JOBS.values()): return bad('正在分析中')
+    if i<0 and not whole(m): return bad('这场是旧版本解析的，请把 demo 重新拖进来一次')
     kind=q.query_params.get('kind','match')
     if kind=='verdict':
         if not (m.get('verdict') and 'tp' in m['verdict'][0]): return bad('这场是旧版本解析的，请把 demo 重新拖进来一次')
@@ -178,7 +180,7 @@ async def ai(q):
             wj(f,dk)
         try:
             if kind=='verdict': await llm.run_verdict(c,m,i,st,save,pr,(rj(f) or {}).get('views'))
-            else: await llm.run_match(c,m,i,st,save,pr,hwtext(m,i))
+            else: await llm.run_match(c,m,i,st,save,pr,'' if i<0 else hwtext(m,i))
             j.update(state='done',p=100,msg='完成')
         except llm.LLMError as e: j.update(state='fail',msg=str(e))
         except Exception as e: j.update(state='fail',msg=f'分析出错：{type(e).__name__} {e}')
@@ -233,7 +235,7 @@ async def views(q):
     async with OPL: st=rj(f) or {}; st['views']=dict(players=pl,note=str(b.get('note',''))[:1000]); wj(f,st)
     return ok({})
 async def op(q):
-    mid=q.path_params['id']; b=await q.json(); pid=str(b.get('player','')); m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None; c=cfg()
+    mid=q.path_params['id']; b=await q.json(); pid=str(b.get('player','')); m=rj(mdir(mid)/'analysis.json'); i=pickai(m,pid) if m else None; c=cfg()
     if i is None: return bad('找不到这名玩家',404)
     p,rn,t=int(b['p']),int(b['r']),int(b['t']); rf=mdir(mid)/'replay'/f'{rn}.json.gz'
     if not(0<=p<len(m['players'])) or not rf.exists(): return bad('找不到这个时刻',404)
@@ -309,7 +311,8 @@ def reportdata(mid,pid,unset=False):
     m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None
     if i is None: return None
     M=(rj(APP/'static'/'map_data.json',{}) or {}).get(m['map'])
-    if unset: return dict(m=m,me=i,ai={},map=M,team=whole(m),at=int(time.time()))   # 没选复盘对象：不带任何人的个人内容
+    if unset:   # 没选复盘对象：不带任何人的个人内容，只带整场的 AI 分析（做过才有）
+        a=present(m,-1,rj(aifile(mid,'all')) or {}); [a.pop(k,None) for k in('usage','models')]; return dict(m=m,me=i,ai=a,map=M,team=whole(m),at=int(time.time()))
     raw=rj(aifile(mid,pid)) or {}; a=present(m,i,raw); a.pop('usage',None); a.pop('models',None)
     if a.get('verdict'): a['verdict'].pop('views',None)
     vw=raw.get('views') or {}; a['views']=bool(vw.get('players') or vw.get('note')); st=raw.get('decide') or {}; dec=None
@@ -332,7 +335,7 @@ async def topdf(q):
     except pdf.PDFError as e: return bad(str(e),500)
     return Response(b,media_type='application/pdf',headers={'Cache-Control':'no-store'})
 async def chat(q):
-    mid=q.path_params['id']; b=await q.json(); pid=b.get('player',''); m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid); c=cfg()
+    mid=q.path_params['id']; b=await q.json(); pid=b.get('player',''); m=rj(mdir(mid)/'analysis.json'); i=pickai(m,pid); c=cfg()
     if i is None: return bad('找不到这名玩家',404)
     f=aifile(mid,pid)
     if b.get('clear'): st=rj(f) or {}; st['chat']=[]; wj(f,st); return ok({})

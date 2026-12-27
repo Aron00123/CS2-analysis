@@ -7,18 +7,23 @@
 
  const done=()=>{document.documentElement.dataset.ready=1;if(new URLSearchParams(location.search).get('print'))addEventListener('load',()=>setTimeout(print,200))};
  /* 没选复盘对象：页面会默认拿 Rating 最高的人顶上，但那不是用户，所以只讲整场，不出现“你”和“本队” */
- if(new URLSearchParams(location.search).get('unset')){cur.me=-1;cur.whole=true;const w=m.score[0]===m.score[1]?'打平':`${TN[m.score[0]>m.score[1]?0:1]}获胜`,Z=D.team;document.title=pdfName(m,null);
+ if(new URLSearchParams(location.search).get('unset')){cur.me=-1;cur.whole=true;const nrW=Object.keys(A.rounds||{}).length;const w=m.score[0]===m.score[1]?'打平':`${TN[m.score[0]>m.score[1]?0:1]}获胜`,Z=D.team;document.title=pdfName(m,null);
   out.push(`<h1>${esc(m.mapzh)}　A 队 ${m.score[0]}:${m.score[1]} B 队</h1><p class="mut">${w}${m.mtime?`　比赛日期：${day(m.mtime)}`:''}　导出日期：${day(D.at)}</p>${m.warn.map(x=>`<p class="warn">${esc(x)}</p>`).join('')}<div style="margin-top:10px">${strip(m,0,0,TN)}</div>`);
-  if(Z){part('胜负原因',wWhy(Z),'只列两队差得明显的，按差距大小排');
+  if(M)out.push(`<p class="lead">${esc(M.headline)}</p><p>${esc(M.overall)}</p>${nb(M)}<p class="sm mut">这段和标着「AI」的部分由 AI 写，数字由程序算。${A.checks.ok} 条结论引用的事件和人物在录像里对得上${A.checks.weak?`，${A.checks.weak} 条对不上（已标出）`:''}${A.checks.num?`；${A.checks.num} 处数字或说法存疑（已标出）`:''}。程序查不了判断对不对，还要看回放。${A.failed?`有 ${A.failed} 个回合没分析成功。`:''}</p>`);
+  if(M)part('比赛走势',wArr(M.phases).map(x=>find(x)).join(''),'AI');
+  if(Z){part('胜负原因',wWhy(Z),'程序计算，只列两队差得明显的，按差距大小排');
    part('两队对比',`<div class="sec keep">${wWins(Z)}</div><div class="sec keep">${wPlay(Z)}</div>`);
-   part('战术问题和改法',[0,1].map(q=>`<div class="sec"><h2>${TN[q]}</h2>${wPoints(Z,q)}</div>`).join(''),'程序按规则挑的，阈值是经验值');
-   part('关键回合',wTurn(m,Z),'人数落后还赢下的回合，胜率是粗略推算')}
+   if(M){part('两队最该改的问题',[0,1].map(q=>`<div class="sec"><h2>${TN[q]}</h2>${wTeamAI(M,q)}</div>`).join(''),'AI，附录像依据');
+    part('两队打法',`<div class="g2">${wSideAI(M,0)}</div><div class="g2">${wSideAI(M,1)}</div><div class="g2">${aiBlock('经济',M.economy)}${aiBlock('道具',M.utility)}</div><div class="g2">${[0,1].map(q=>sec(`${TN[q]}：保留什么，先练什么`,wGood(M,q))).join('')}</div>`,'AI')}
+   part(M?'程序挑出的问题':'战术问题和改法',[0,1].map(q=>`<div class="sec"><h2>${TN[q]}</h2>${wPoints(Z,q)}</div>`).join(''),'程序按规则挑的，阈值是经验值');
+   part('关键回合',wTurn(m,Z)+(M?sec('AI 认为的关键回合',wKeyAI(m,M)):''),'人数落后还赢下的回合，胜率是粗略推算')}
   else out.push(`<p class="note">${W_OLD}</p>`);
   part('两队都倒在哪',`<div class="maps">${await wMaps(m)}</div>${Z?wSpots(Z):''}`,'黄点是当 T 时，蓝点是当 CT 时');
   const du=wDuty(m);
   part('选手',[0,1].map(k=>`<div class="sec keep">${board(m,-1,k,TN[k])}</div>`).join('')+(du?`<div class="sec keep"><h2>实际职责</h2>${du}<p class="sm mut">按实际走位和接敌顺序认的，不是队里商量的分工。</p></div>`:'')+sec('高光时刻',wHigh(m)));
-  part('逐回合摘要',m.rounds.map(r=>`<div class="rd"><div><b>${rsN(r.n)}</b> <b>${TN[r.winteam]}赢</b><br><span class="mut sm">${r.after?r.after.join(':'):''}</span></div><div><p>${wRound(m,Z,r)}</p></div></div>`).join(''));
-  part('怎么看这份报告','<ul><li>还没选复盘对象，所以这份只讲整场，不评价某一个人该怎么改。在比赛页右上角选好人再导出，会多出个人数据、最该改的问题、关键决策和每一次死亡。</li><li>数字和结论都由程序按规则算，没有用 AI。Rating、胜率、打法标签和职责是推算的，有误差。一场比赛样本有限，百分比只能说明这一场。</li><li>录像里看不到报点、指挥和临场沟通，所以报告里不评价这些。</li><li>A 队、B 队只是为了区分两边，比分带上排是 A 队。</li><li>比赛日期默认取自 demo 文件时间，不准的话可以在比赛页改。</li></ul>');
+  if(V){const ai=Object.fromEntries(arr(V.players).map(x=>[x.p,x]));part('10 个人的功过',`${V.headline?`<p class="lead">${esc(V.headline)}</p>`:''}${[0,1].map(q=>`<div class="sec"><h2>${TN[q]}</h2>${m.verdict.filter(v=>v.team===q&&ai[v.p]).map(v=>{const x=ai[v.p];return`<div class="play"><h3>${P(v.p)}${x.title?`　<span class="mut">「${esc(x.title)}」</span>`:''}</h3><p>${esc(x.text)} ${arr(x.evidence).length?ev(x):''}</p>${nb(x)}</div>`}).join('')}</div>`).join('')}`,'AI')}
+  part('逐回合摘要',m.rounds.map(r=>{const x=A.rounds?.[r.n];return`<div class="rd"><div><b>${rsN(r.n)}</b> <b>${TN[r.winteam]}赢</b><br><span class="mut sm">${r.after?r.after.join(':'):''}</span></div><div><p>${wRound(m,Z,r)}</p>${x?.summary?`<p><b>AI：</b>${esc(x.summary)}</p>${nb(x)}${SIDE2.map((k,q)=>wArr(x[k]).filter(z=>z.text).map(z=>`<p><span class="mut">${TN[q]}：</span>${esc(z.text)}${z.better?` <span class="mut">更好的选择：</span>${esc(z.better)}`:''} ${ev(z)}${nb(z)}</p>`).join('')).join('')}`:''}</div></div>`}).join(''));
+  part('怎么看这份报告','<ul><li>还没选复盘对象，所以这份只讲整场，不评价某一个人该怎么改。在比赛页右上角选好人再导出，会多出个人数据、最该改的问题、关键决策和每一次死亡。</li><li>'+(M||V||nrW?'数字由程序从录像里算，标着「AI」的部分是 AI 的解读。标着「依据不足」「数字存疑」或「说法存疑」的地方别太当真，没标的也只说明出处对得上。':'数字和结论都由程序按规则算，没有用 AI。在「AI 复盘」里做完整场复盘再导出，会多出走势、两队打法和训练建议。')+'Rating、胜率、打法标签和职责是推算的，有误差。一场比赛样本有限，百分比只能说明这一场。</li><li>录像里看不到报点、指挥和临场沟通，所以报告里不评价这些。</li><li>A 队、B 队只是为了区分两边，比分带上排是 A 队。</li><li>比赛日期默认取自 demo 文件时间，不准的话可以在比赛页改。</li></ul>');
   app.innerHTML=out.join('');return done()}
 
  /* 开头 */
