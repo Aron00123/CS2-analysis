@@ -99,8 +99,8 @@ function tabEco(el,m,me){const my=m.players[me].team,rows=m.rounds.map(r=>{const
  <div class="sec"><h2>不同经济对局的战绩</h2><table><tr><th class="l">本队对对方</th><th>赢</th><th>输</th></tr>${Object.entries(st).sort((a,b)=>b[1][0]+b[1][1]-a[1][0]-a[1][1]).map(([k,v])=>`<tr><td class="l">${k}</td><td>${v[0]}</td><td>${v[1]}</td></tr>`).join('')}</table></div>`}
 
 /* 逐回合 */
-const wasHtml=w=>!w?'':window.REPORT?'<div class="sm mut">核对出错后让 AI 改过</div>':`<details class="was"><summary>核对后让 AI 改过，点开看原文</summary><p class="sm mut">当时的问题：${esc(w.why)}</p>${Object.entries(w).filter(([k])=>k!=='why').map(([,v])=>`<p class="sm">${esc(Array.isArray(v)?v.join('；'):v)}</p>`).join('')}</details>`;
-const checkLine=c=>`${c.ok} 条结论引用的事件和人物在录像里对得上${c.weak?`，${c.weak} 条对不上（已标出）`:''}${c.exact?`；${c.exact} 项数据按“谁的哪一项”逐个对上了`:''}${c.loose?`；${c.loose} 个数字只查了资料里有没有出现过`:''}${c.num?`；${c.num} 处数字或说法存疑（已标出）`:''}${c.fixed?`；${c.fixed} 处核对出错后让 AI 改过`:''}`;
+const wasHtml=w=>!w?'':window.REPORT?'<div class="sm mut">核对后让 AI 改过</div>':`<details class="was"><summary>核对后让 AI 改过，点开看原文</summary><p class="sm mut">当时的问题：${esc(w.why)}</p>${Object.entries(w).filter(([k])=>k!=='why').map(([,v])=>`<p class="sm">${esc(Array.isArray(v)?v.join('；'):v)}</p>`).join('')}</details>`;
+const checkLine=c=>`${c.ok} 条结论引用的事件和人物在录像里对得上${c.weak?`，${c.weak} 条对不上（已标出）`:''}${c.exact?`；${c.exact} 项数据按“谁的哪一项”逐个对上了`:''}${c.loose?`；${c.loose} 个数字只查了资料里有没有出现过`:''}${c.num?`；${c.num} 处数字或说法存疑（已标出）`:''}${c.fixed?`；${c.fixed} 处核对后让 AI 改过`:''}`;
 const nb=x=>[['claim_note','数字不对'],['num_note','数字存疑'],['fact_note','说法存疑']].map(([k,n])=>x?.[k]?`<div class="weak" style="margin-left:0">${n}：${esc(x[k])}</div>`:'').join('')+wasHtml(x?.was);
 const find=(f,extra='')=>f&&f.text?`<div style="padding:6px 0">${esc(f.text)}${f.better?`<br><span class="mut">更好的选择：</span>${esc(f.better)}`:''}${extra}<div>${(f.evidence||[]).map(chip).join('')}${f.check==='weak'?`<span class="weak">依据不足，${esc(f.check_note||'')}</span>`:''}</div>${nb(f)}</div>`:'';
 const aiId=()=>cur.whole?'all':cur.m.players[cur.me].id;

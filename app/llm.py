@@ -1,6 +1,7 @@
 """DeepSeek（或任何 OpenAI 兼容接口）复盘。模型只看整理好的事实，每条结论都要带事件编号，由程序核对。"""
 import json, re, math, asyncio, time, datetime, copy
 import httpx
+import scene
 import metrics as MT, team, where as W, claims
 
 DEFAULT=dict(base_url='https://api.deepseek.com',api_key='',model_round='deepseek-flash',model_match='deepseek-v4-pro',effort='high',anon=True,style='roast')
@@ -288,7 +289,7 @@ class Book:
                 for e in s.m['rounds'][r-1]['ev']:
                     if e['k']=='nade' and len(e.get('vict') or [])>1 and not any(n==e['dmg'] for _,n in e.get('hits') or []) and any(not re.search(r'合计|一共|总共|共|加起来|[两二三四五]人',z) and sum(v==s.me and '你' in z or bool(re.search(r'(?<![A-Za-z])'+s.c(v)+r'(?!\d)',z)) for v in e['vict'])<2 for z in re.findall(r'[^。；]*(?<![\d.$])'+str(e['dmg'])+r' ?点? ?(?:伤害|血)[^。；]*',txt)): N.append(f"{e['dmg']} 伤害是 {len(e['vict'])} 个人加起来的，不是一个人")
             if E and '穿烟' in txt and any(e['k']=='kill' for _,e in E) and not any('穿烟' in (e.get('ex') or []) for _,e in E): N.append('引用的事件里没有穿烟击杀')
-            kl=[e for r in rs&s.rn for e in s.m['rounds'][r-1]['ev'] if e['k']=='kill']; PP=r'(?<![A-Za-z])P(?:10|[1-9])(?!\d)'; AND=r'(?:、| ?和 ?)'; KILL=r'(?:击杀|打死|杀掉|收掉|爆头)了? ?'; MID=r'(?:MP\d|[^，。；：、（P你]){0,14}?'; each=lambda t:re.findall(PP,t)
+            kl=[e for r in rs&s.rn for e in s.m['rounds'][r-1]['ev'] if e['k']=='kill']; PP=r'(?<![A-Za-z])P(?:10|[1-9])(?!\d)'; AND=r'(?:、| ?和 ?)'; KILL=r'(?:击杀|打死|杀掉|收掉|爆头)了? ?'; MID=r'(?:MP\d|(?!P\d)[^，。；：、（你]){0,14}?'; each=lambda t:re.findall(PP,t)
             M=rf'({PP}(?:{AND}{PP}(?! ?(?:在|用|从|把|先|连|补|收|打))(?!(?! ?(?:并|后|又|再|也|随后|接着|然后|之后)){MID}{KILL}))*)'   # 被杀的几个人；“P7、P4 穿烟击杀 P6”里的 P4 是下一句的主语，不算
             for z in re.finditer(rf'({PP}(?:{AND}{PP})*)({MID}){KILL}{M}',txt) if kl else []:   # 谁杀了谁
                 A,mid,V=each(z[1]),z[2],each(z[3])
@@ -324,6 +325,7 @@ class Book:
                     if r and r['winteam']!='AB'.index(q): N.append(f'第 {n} 回合其实是{team.N[r["winteam"]]}赢的'.replace('是A','是 A').replace('是B','是 B'))
                 for q,z in re.findall(r'([AB]) ?队(?:的|选手|队员)? ?(P(?:10|[1-9]))(?!\d)',txt):
                     if z in s.idx and s.P[s.idx[z]]['team']!='AB'.index(q): N.append(f'{z} 不是 {q} 队的')
+            N+=scene.check(s,x,txt,E,rs)
             if 'pro' not in x and re.search(r'报点|沟通|语音|指挥',txt): N.append('录像里听不到报点和沟通')
             x.pop('fact_note',None)
             if N: x['fact_note']='；'.join(dict.fromkeys(N))
@@ -416,6 +418,7 @@ SYS="""你是一名严谨的 CS2 教练，用简体中文给玩家做复盘。�
 16. 程序归因写了“拿着刀”“拿着闪光弹”这类，说明当时手里不是枪，是什么就写什么，不要写成主动拉枪或对枪。经济那一行是买完时的道具，之后可能捡到或用掉，阵亡时剩什么看死亡归因。
 17. 每个人的数字只属于那个人。写“你”的次数时，只用你自己那几行，不要拿队友职责里的数字。
 18. 点位只用事实里出现过的名字，不要写自己编的投掷点或缩写。
+19. 一颗闪光同时闪到两边时，两边都要写，不能只报坏的一半。说“没能进点”“人数领先”之前，先看这回合的“下包”和“场上剩”。建议某人用某颗道具，要确认他那时身上还有。
 分析顺序（像教练看录像那样）：先看局势（人数、经济、时间、包在哪），再看决策（该不该在这时去这个位置、该不该打这一枪），再看配合（有没有人能补、道具有没有到位），最后才是枪法。决策错了就算枪赢了也要指出，决策对了但枪没打过不算决策失误。抓反复出现的问题，不要罗列零碎小错。"""
 ROUND_FMT="""分析这一回合，输出 json，格式：
 {"summary":"一句话说清这回合怎么赢或怎么输的，40 字内","t_plan":"T 方实际打法，60 字内","ct_plan":"CT 方防守布置和应对，60 字内",
@@ -493,6 +496,42 @@ async def refine(cfg,model,bk,msgs,o,recheck,cl,use,cap=12):
     z=put(good); 
     for p in good:   # 原文和当时的问题留着，页面上可以点开看
         a,b=own(at(raw,p)),new[p]; at(z,p)['was']=dict(why='；'.join(at(o,p)[k] for k in NOTES if at(o,p).get(k)),**{k:v for k,v in a.items() if k not in('evidence','nums') and b.get(k)!=v})
+    return z
+
+TIPS=('title','fix','advice','counter','drill','practice')   # 建议类的文字，只有这些允许在最后一遍里改
+SETTLE_FMT="""最后检查一遍上面这份总结里的建议。只找下面几种毛病，没有就输出 {"fixes":[]}：
+- 标题说的问题和改法对不上，比如标题说“没人补枪”，改法却是“队友倒下就退”。
+- 改法和练法对不上，练的不是要改的那件事。
+- 两条建议互相打架，照着一条做就没法照着另一条做。给两队的建议不用互相一致，只看同一队的。
+下面是所有带建议的条目。只改有毛病的，不润色，不加新的结论和数字，说的事要有上面的事实支持。输出 json，格式：
+{"fixes":[{"id":"1","why":"哪里对不上，30 字内","new":{只写要改的字段，字段名和原来一样}}]}
+"""
+def tips(o,path=()):
+    """所有带建议的对象：[(路径, {字段: 文字})]"""
+    if isinstance(o,dict):
+        x={k:o[k] for k in TIPS if isinstance(o.get(k),str) and o[k]}
+        if set(x)-{'title'}: yield path,x
+        for k,v in o.items():
+            if k not in('was','nums','usage','hw'): yield from tips(v,path+(k,))
+    elif isinstance(o,list):
+        for i,v in enumerate(o): yield from tips(v,path+(i,))
+async def settle(cfg,model,bk,msgs,o,recheck,cl,use):
+    """总结写完再问一次：建议有没有互相矛盾。只换建议文字，事实部分不动；出错就保留原样"""
+    L=list(tips(o))
+    if len(L)<2: return o
+    say=json.dumps({k:v for k,v in o.items() if k!='usage'},ensure_ascii=False,default=str); ask='\n'.join(f"[{n}] {'／'.join(str(k) for k in p)}：{json.dumps(x,ensure_ascii=False)}" for n,(p,x) in enumerate(L,1))
+    try: r=await ask_json(cfg,model,msgs+[{'role':'assistant','content':say},{'role':'user','content':SETTLE_FMT+ask}],cl,use)
+    except LLMError: return o
+    z=copy.deepcopy(o); done=set()
+    for f in r.get('fixes') if isinstance(r.get('fixes'),list) else []:
+        try: n=int(re.sub(r'\D','',str(f['id']))); why=str(f.get('why') or '').strip()[:120]; new=f.get('new')
+        except (KeyError,ValueError,TypeError,AttributeError): continue
+        if not 1<=n<=len(L) or n in done or not why or not isinstance(new,dict): continue
+        p,a=L[n-1]; c={k:v.strip() for k,v in new.items() if k in a and isinstance(v,str) and v.strip() and v.strip()!=a[k]}
+        if not c or any(q not in bk.idx for v in c.values() for q in re.findall(r'(?<![A-Za-z0-9])P\d+',v)): continue
+        y=copy.deepcopy(z); x=at(y,p); w=x.get('was') or {}; x.update(c); x['was']={**{k:a[k] for k in c},**{k:v for k,v in w.items() if k!='why'},'why':'；'.join(filter(None,[w.get('why'),'建议前后对不上：'+why]))}
+        recheck(y)
+        if len(list(spots(y)))<=len(list(spots(z))): z=y; done.add(n)   # 改完反而多出对不上的，就不要这一条
     return z
 
 def sysmsg(bk):
@@ -696,6 +735,7 @@ async def run_match(cfg,m,me,store,save,prog,hw='',rd=None):
             for x in (o.get('problems') or [])+[x for k in 'ab' if isinstance(o.get(k),dict) for x in (o[k].get('problems') if isinstance(o[k].get('problems'),list) else [])]:
                 if isinstance(x,dict) and x.get('check')=='ok' and len({i.split('-')[0] for i in x['evidence']})<2: x.update(check='weak',check_note='只有一个回合的例子，还说不上反复出现')
         prog(95,'核对数字和依据，有出入的让 AI 改一次'); o=await refine(cfg,cfg['model_match'],bk,msgs,o,recheck,cl,use)
+        prog(97,'查一遍建议有没有互相矛盾'); o=await settle(cfg,cfg['model_match'],bk,msgs,o,recheck,cl,use)
         store['match']=o; store['failed']=len(fails); store['at']=time.time(); store['models']=[cfg['model_round'],cfg['model_match']]; save()
 
 def ghosts(bk,o):

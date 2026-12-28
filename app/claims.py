@@ -11,14 +11,14 @@ P={'击杀':('basic','k'),'死亡':('basic','d'),'助攻':('basic','a'),'ADR':('
 SP=('没开枪就阵亡','死因次数','点位阵亡次数')   # 选手数据里要另算的
 T={'手枪局赢':'pistol','双方全起赢':'full','拿到首杀的回合赢':'fk','先丢人的回合赢':'fd','领先两人以上的回合赢':'up','下包后赢':'plant','被下包后赢':'retake','被队友补掉':'trade','队伍有效闪光':'flash','残局赢':'clutch'}
 E=('造成伤害','受到伤害','剩余血量','闪白秒数','离死者米数')   # 某个事件里的数，要写 ev
-S=('击杀了谁','用的武器','是否穿烟','道具起点','道具落点')   # 某个事件里的文字，也要写 ev
+S=('击杀了谁','用的武器','是否穿烟','击杀者位置','死者位置','道具起点','道具落点')   # 某个事件里的文字，也要写 ev
 def rule(whole,rn=None):
     """接在输出格式后面的说明。单回合只核对事件里的数，不给整场的项目"""
     L=['\n\n除了 evidence，凡是正文里写了下面这些数字、击杀或道具的对象，都要在同一个对象里加 nums，逐项写明是谁的哪一项，程序会逐个和录像数据比对。没写到就不加。格式：']
     L.append('"nums":['+('' if rn else '{"who":"P7","item":"预瞄偏差","value":5.0},{"who":"P7","item":"死因次数","of":"换弹时被打","value":3},')+'{"who":"P3","item":"受到伤害","value":98,"ev":"R5-8"},{"who":"P7","item":"是否穿烟","value":"是","ev":"R5-20"}]')
     if not rn: L.append('选手的 item：'+'、'.join(P)+'、'+'、'.join(SP)+'。只说某一方时加 "side":"T" 或 "CT"。死因次数的 of 写死因，点位阵亡次数的 of 写点位名。次数填这场的原始次数，不要填折算成每 24 回合的数。')
     if not rn and whole: L.append('队伍的 who 写“A 队”或“B 队”，item：T 方赢、CT 方赢、'+'、'.join(T)+'。value 照抄资料里的“赢/总”，比如 "7/13"。')
-    L.append('事件里的 item：'+'、'.join(E)+'，要写 ev。造成伤害写打人的人，受到伤害和剩余血量写挨打的人，闪白秒数写被闪的人，离死者米数写那名队友。还有 '+'、'.join(S)+'，也要写 ev：击杀了谁填代号，是否穿烟填“是”或“否”，who 都写开枪或扔道具的人。复盘对象在 who 里也写代号，不写“你”。')
+    L.append('事件里的 item：'+'、'.join(E)+'，要写 ev。造成伤害写打人的人，受到伤害和剩余血量写挨打的人，闪白秒数写被闪的人，离死者米数写那名队友。还有 '+'、'.join(S)+'，也要写 ev：击杀了谁填代号，是否穿烟填“是”或“否”，两个位置照抄事件里括号写的点位，who 都写开枪或扔道具的人。复盘对象在 who 里也写代号，不写“你”。')
     return '\n'.join(L)
 def num(v):
     if isinstance(v,bool): return None
@@ -48,7 +48,7 @@ def real(bk,c):
         if not e: return UNKNOWN
         if it in S:
             if e.get('a')!=i or (it.startswith('道具'))!=(e['k']=='nade') or e['k'] not in('kill','nade','hurt') or (e['k']=='hurt' and it!='用的武器'): return 'none'
-            return [{'击杀了谁':lambda:bk.c(e['v']),'用的武器':lambda:e['w'],'是否穿烟':lambda:'是' if '穿烟' in e['ex'] else '否','道具起点':lambda:e['frm'],'道具落点':lambda:e['zone']}[it]()]
+            return [{'击杀了谁':lambda:bk.c(e['v']),'用的武器':lambda:e['w'],'是否穿烟':lambda:'是' if '穿烟' in e['ex'] else '否','击杀者位置':lambda:e['ap'],'死者位置':lambda:e['vp'],'道具起点':lambda:e['frm'],'道具落点':lambda:e['zone']}[it]()]
         if it=='离死者米数': L=bk.near.get(e['id']); return UNKNOWN if L is None else [d for p,_,d in L if p==i] or 'none'
         if it=='闪白秒数': return [d for p,d in (e.get('en') or [])+(e.get('tm') or []) if p==i] or 'none'
         if it=='剩余血量': return [e['hp']] if e['k']=='hurt' and e['v']==i else [0] if e['k']=='kill' and e['v']==i else 'none'

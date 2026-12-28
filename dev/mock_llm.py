@@ -25,6 +25,8 @@ async def cc(q):
         for z in o['fixes']:
             k=z['new'].get('nums') or [{}]
             if k[0].get('value')=='P99': y=re.search(r'\['+k[0]['ev']+r'\] .*?击杀 (P\d+)',al)[1]; z['new'].update(text=f"{k[0]['who']} 击杀 {y}",nums=[dict(k[0],value=y)])
+    elif '最后检查一遍上面这份总结里的建议' in u:   # 建议互相矛盾：第一条换掉改法，后面几条故意写坏
+        f=[(n,json.loads(x)) for n,x in re.findall(r'^\[(\d+)\] [^：]*：(\{.*\})$',u,re.M)]; n,x=next((n,x) for n,x in f if 'fix' in x); o=dict(fixes=[dict(id=n,why='标题说没人补，改法却是退',new=dict(fix='第二个人贴近，第一个人倒下就立刻补枪',detail='不该被改')),dict(id='99',why='x',new=dict(fix='编的')),dict(id=f[-1][0],new=dict(advice='没写原因'))])
     elif '每个人的功过' in u:
         bs=re.findall(r'\[(B\d+)\] R(\d+) .*? (P\d+)（(?:我方|A 队|B 队)）',u); hs=re.findall(r'\[(H\d+)\]',u); ev=re.findall(r'\[(R\d+-\d+)\] \S+ (P4)',u); vw=re.findall(r'- (P\d+)：玩家认为',u)
         o=dict(headline='一人战绩亮眼，团队各打各的',players=[dict(p=f'P{i}',title='测试称号',text=f'P{i} 这场有起有落',evidence=[]) for i in range(1,7)]+[dict(p='P99',title='x',text='y')],views=[{'p':p,'verdict':'部分站得住','for':'队友死在附近 19 次里有 6 次他没有动作','against':'补枪成功 5 次，全队最多','evidence':[ev[0][0]] if ev else []} for p in vw]+[{'p':'P2','verdict':'站得住','for':'用户没提过，应丢弃'}],
