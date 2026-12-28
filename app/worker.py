@@ -38,6 +38,10 @@ def main():
         say(p=96,m='保存 2D 回放')
         for r in e.R:
             with gzip.open(d/'replay'/f"{r['n']}.json.gz",'wt',encoding='utf-8',compresslevel=5) as f: json.dump(e.replay(r['n']),f,separators=(',',':'))
+        f=d/'analysis.json'
+        if f.exists():   # 同一场重新解析：比赛时间沿用原来的，可能是手动改过的，作业也按它排序
+            try: o['mtime']=json.loads(f.read_text(encoding='utf-8')).get('mtime') or o['mtime']
+            except (ValueError,OSError,AttributeError): pass
         t=d/'analysis.tmp'; t.write_text(json.dumps(o,ensure_ascii=False,separators=(',',':')),encoding='utf-8'); os.replace(t,d/'analysis.json')
         say(p=100,m='完成',id=o['id'])
         del e

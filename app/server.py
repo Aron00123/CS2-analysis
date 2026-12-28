@@ -13,8 +13,30 @@ CFG=ROOT/'config.json'; JOBS={}; PORT=int(os.environ.get('CS2_PORT','8730')); PA
 def rj(p,d=None):
     try: return json.loads(Path(p).read_text(encoding='utf-8'))
     except Exception: return d
+class BadFile(Exception): pass
+def rw(p):
+    """改之前先读。没有这个文件就当空的；有却读不出来就报错，不能当成空的往回存，那样会清掉旧内容"""
+    p=Path(p)
+    for k in range(4):   # Windows 上杀毒软件会短暂占用文件，等一下再读
+        try: o=json.loads(p.read_text(encoding='utf-8'))
+        except FileNotFoundError: return {}
+        except ValueError: break
+        except OSError: time.sleep(.05*(k+1)); continue
+        if isinstance(o,dict): return o
+        break
+    raise BadFile(f'{p.name} 读不出来，可能损坏了。为了不清掉旧内容，这次没有保存。文件在 {p.parent}，想重新开始就先把它改名')
+def broken(p):
+    try: rw(p); return None
+    except BadFile as e: return str(e)
 def wj(p,o):
-    p=Path(p); t=p.with_suffix('.tmp'); t.write_text(json.dumps(o,ensure_ascii=False),encoding='utf-8'); os.replace(t,p)
+    p=Path(p); t=p.with_suffix('.tmp')
+    with open(t,'w',encoding='utf-8') as h: h.write(json.dumps(o,ensure_ascii=False)); h.flush(); os.fsync(h.fileno())   # 先真正写进硬盘再替换，断电也不会剩半个文件
+    os.replace(t,p)
+def keep(f):
+    """新结果要替换旧结果时，先留一份旧的"""
+    f=Path(f); t=int(time.time())
+    while (o:=f.with_name(f'old_{f.stem}_{t}.json')).exists(): t+=1
+    shutil.copy2(f,o)
 def cfg(): return {**llm.DEFAULT,'me':'',**(rj(CFG,{}) or {})}
 def ok(o,s=200): return JSONResponse(o,s)
 def bad(m,s=400): return JSONResponse({'error':m},s)
@@ -106,7 +128,7 @@ def prosamples(i,me=None):
 async def setpro(q):
     i=q.path_params['id']; b=await q.json()
     if not (mdir(i)/'analysis.json').exists(): return bad('找不到这场比赛',404)
-    P=proids(); P.add(i) if b.get('on') else P.discard(i); wj(PROF,dict(ids=sorted(P))); return ok(dict(on=i in P))
+    P=set(rw(PROF).get('ids',[])); P.add(i) if b.get('on') else P.discard(i); wj(PROF,dict(ids=sorted(P))); return ok(dict(on=i in P))
 def versus(m,me):
     i=m['id']; ms=[x for x in matches(True) if x['id'] in proids() and x['id']!=i and x['map']==m['map']]
     return dict(isPro=i in proids(),pros=[dict(id=x['id'],file=x.get('file'),score=x['score']) for x in ms],groups=pro.compare(prosamples(i,me),[s for x in ms for s in prosamples(x['id'])]) if ms else [])
@@ -120,7 +142,7 @@ async def setdate(q):
     f=mdir(q.path_params['id'])/'analysis.json'; m=rj(f); t=int((await q.json()).get('t') or 0)
     if not m: return bad('找不到这场比赛',404)
     if not 1690000000<t<time.time()+86400: return bad('这个时间不对')
-    m['mtime']=t; wj(f,m); H=rj(HWF,{}) or {}
+    H=rw(HWF); m['mtime']=t; wj(f,m)
     for L in H.values():
         for h in L:
             if h['match']==m['id']: h['mtime']=t
@@ -129,7 +151,7 @@ async def replay(q):
     f=mdir(q.path_params['id'])/'replay'/f"{int(q.path_params['n'])}.json.gz"
     return Response(f.read_bytes(),media_type='application/json',headers={'Content-Encoding':'gzip','Cache-Control':'no-store'}) if f.exists() else bad('没有这一回合的回放',404)
 async def config(q):
-    b=await q.json(); c=rj(CFG,{}) or {}
+    b=await q.json(); c=rw(CFG)
     for k in('base_url','model_round','model_match','effort','me','style'):
         if k in b: c[k]=str(b[k]).strip()
     if 'anon' in b: c['anon']=bool(b['anon'])
@@ -152,10 +174,10 @@ def aifile(mid,pid):
 async def ai(q):
     mid=q.path_params['id']; pid=q.query_params.get('player',''); m=rj(mdir(mid)/'analysis.json'); i=pickai(m,pid) if m else None
     if i is None: return bad('找不到这名玩家',404)
-    f=aifile(mid,pid); st=rj(f) or {}
+    f=aifile(mid,pid); st=(rj(f) or {}) if q.method=='GET' else rw(f)
     if q.method=='GET':
         run=next((j for j in JOBS.values() if j['kind']=='ai' and j.get('key')==(mid,pid) and j['state']=='run'),None)
-        return ok(dict(present(m,i,st),job={k:v for k,v in run.items() if k!='key'} if run else None,chat=[dict(role=h['role'],text=h['text'],bad=h.get('bad')) for h in st.get('chat',[])],views=st.get('views') or {}))
+        return ok(dict(present(m,i,st),job={k:v for k,v in run.items() if k!='key'} if run else None,chat=[dict(role=h['role'],text=h['text'],bad=h.get('bad')) for h in st.get('chat',[])],views=st.get('views') or {},broken=broken(f),pending=len((st.get('next') or {}).get('rounds') or {})))
     c=cfg()
     if not c['api_key']: return bad('还没有填 API 密钥，请先到「设置」里填写')
     if any(j['kind']=='ai' and j.get('key')==(mid,pid) and j['state']=='run' for j in JOBS.values()): return bad('正在分析中')
@@ -164,17 +186,19 @@ async def ai(q):
     if kind=='verdict':
         if not (m.get('verdict') and 'tp' in m['verdict'][0]): return bad('这场是旧版本解析的，请把 demo 重新拖进来一次')
     elif q.query_params.get('redo'):
-        if st.get('match'): shutil.copy2(f,f.with_name(f"old_{f.stem}_{int(time.time())}.json"))   # 重新分析前留一份旧结果
-        st={k:v for k,v in st.items() if k in('chat','verdict','ops','usage','views','decide')}
-    elif st.get('match'): st.pop('match')
-    jid=newjob('ai',m['mapzh']); JOBS[jid].update(key=(mid,pid),sub=kind); j=JOBS[jid]
+        # 新结果先放在 next 里，全部跑完才替换旧的；上次没跑完、模型也没换，就接着跑
+        n=st.get('next') or {}; md=[c['model_round'],c['model_match']]; st=dict(rounds=n.get('rounds') or {}) if n.get('models')==md else {}
+    redo=kind!='verdict' and bool(q.query_params.get('redo')); jid=newjob('ai',m['mapzh']); JOBS[jid].update(key=(mid,pid),sub=kind); j=JOBS[jid]
     async def go():
-        pr=lambda p,t:j.update(p=p,msg=t); own=('verdict',) if kind=='verdict' else ('rounds','match','failed','at','models'); st['usage']={}; last={}
+        pr=lambda p,t:j.update(p=p,msg=t); own=('verdict',) if kind=='verdict' else ('rounds','match','failed','at','models'); st['usage']={}; last={}; had=st.get(own[0] if kind=='verdict' else 'match')
         def save():   # 只写回自己负责的部分，避免覆盖分析期间新增的追问和单次分析
-            dk=rj(f) or {}
-            for k in own:
-                if k in st: dk[k]=st[k]
-                else: dk.pop(k,None)
+            dk=rw(f); new='verdict' if kind=='verdict' else 'match'
+            if redo and not st.get('match'): dk['next']=dict(rounds=st.get('rounds') or {},models=md)
+            else:
+                if dk.get(new) and st.get(new) is not had: keep(f)   # 只有新结果到手才替换
+                for k in own:
+                    if k in st: dk[k]=st[k]
+                if redo: dk.pop('next',None)
             u=dk.setdefault('usage',{})
             for k,v in st['usage'].items(): u[k]=True if k=='unknown' else u.get(k,0)+v-last.get(k,0); last[k]=v
             wj(f,dk)
@@ -183,13 +207,14 @@ async def ai(q):
             else: await llm.run_match(c,m,i,st,save,pr,'' if i<0 else hwtext(m,i))
             j.update(state='done',p=100,msg='完成')
         except llm.LLMError as e: j.update(state='fail',msg=str(e))
+        except BadFile as e: j.update(state='fail',msg=str(e))
         except Exception as e: j.update(state='fail',msg=f'分析出错：{type(e).__name__} {e}')
     bg(go()); return ok({k:v for k,v in j.items() if k!='key'})
 def present(m,i,st): return llm.present(m,i,st,cfg().get('anon',True))
 OPL=asyncio.Lock()
 HWF=DATA/'homework.json'
-def hwload(pid): return (rj(HWF,{}) or {}).get(str(pid),[])
-def hwsave(pid,L): a=rj(HWF,{}) or {}; a[str(pid)]=L; wj(HWF,a)
+def hwload(pid,strict=False): return (rw(HWF) if strict else rj(HWF,{}) or {}).get(str(pid),[])   # 作业页和保存用 strict，读不出来就报错
+def hwsave(pid,L): a=rw(HWF); a[str(pid)]=L; wj(HWF,a)
 def hwcheck(pid,L,ms=None):
     """每条作业在布置之后的比赛里做得怎样；连续 2 场达标算毕业"""
     ms=sorted(ms if ms is not None else matches(),key=lambda m:m.get('mtime') or 0); out=[]
@@ -217,8 +242,8 @@ async def homework(q):
     if q.method=='GET':
         pid=q.query_params.get('player') or cfg()['me']; ms=await asyncio.to_thread(matches); mine=[m for m in ms if pick(m,pid) is not None]; sg=[]; op=[]
         if mine: m=mine[0]; i=pick(m,pid); sg=metrics.suggest(m,i); op=metrics.options(m,i)
-        return ok(dict(items=hwcheck(pid,hwload(pid),ms),suggest=sg,options=op,last=summary(mine[0]) if mine else None,n=len(mine)))
-    b=await q.json(); pid=str(b.get('player') or cfg()['me']); L=hwload(pid)
+        return ok(dict(items=hwcheck(pid,hwload(pid,True),ms),suggest=sg,options=op,last=summary(mine[0]) if mine else None,n=len(mine)))
+    b=await q.json(); pid=str(b.get('player') or cfg()['me']); L=hwload(pid,True)
     if not re.fullmatch(r'\d{1,20}',pid): return bad('先选出你是谁')
     if b.get('remove'): hwsave(pid,[h for h in L if h['id']!=b['remove']]); return ok({})
     m=rj(mdir(str(b.get('match','')))/'analysis.json'); i=pick(m,pid) if m else None
@@ -232,14 +257,14 @@ async def views(q):
     mid=q.path_params['id']; b=await q.json(); pid=str(b.get('player','')); f=aifile(mid,pid); ids={p['id'] for p in (rj(mdir(mid)/'analysis.json') or {'players':[]})['players']}
     if pid not in ids: return bad('找不到这名玩家',404)
     pl={k:dict(tag=str(v.get('tag',''))[:10],note=str(v.get('note',''))[:300]) for k,v in (b.get('players') or {}).items() if k in ids and isinstance(v,dict) and (v.get('tag') or v.get('note'))}
-    async with OPL: st=rj(f) or {}; st['views']=dict(players=pl,note=str(b.get('note',''))[:1000]); wj(f,st)
+    async with OPL: st=rw(f); st['views']=dict(players=pl,note=str(b.get('note',''))[:1000]); wj(f,st)
     return ok({})
 async def op(q):
     mid=q.path_params['id']; b=await q.json(); pid=str(b.get('player','')); m=rj(mdir(mid)/'analysis.json'); i=pickai(m,pid) if m else None; c=cfg()
     if i is None: return bad('找不到这名玩家',404)
     p,rn,t=int(b['p']),int(b['r']),int(b['t']); rf=mdir(mid)/'replay'/f'{rn}.json.gz'
     if not(0<=p<len(m['players'])) or not rf.exists(): return bad('找不到这个时刻',404)
-    f=aifile(mid,pid); key=f'{rn}-{t//32}-{p}'; st=rj(f) or {}
+    f=aifile(mid,pid); key=f'{rn}-{t//32}-{p}'; st=rw(f)
     if key in st.get('ops',{}) and not b.get('redo'): return ok(present(m,i,{'ops':{key:st['ops'][key]}})['ops'][key])
     if not c['api_key']: return bad('还没有填 API 密钥，请先到「设置」里填写')
     rep=json.loads(gzip.decompress(rf.read_bytes()))
@@ -249,7 +274,7 @@ async def op(q):
     try: o=await llm.run_op(c,m,i,tmp,rep,min(rep['t1'],max(rep['t0'],t)),p)
     except llm.LLMError as e: return bad(str(e))
     async with OPL:
-        st=rj(f) or {}; st.setdefault('ops',{})[key]=o; u=st.setdefault('usage',{})
+        st=rw(f); st.setdefault('ops',{})[key]=o; u=st.setdefault('usage',{})
         for k,v in tmp.get('usage',{}).items(): u[k]=(u.get(k,0)+v) if k!='unknown' else True
         wj(f,st)
     return ok(present(m,i,{'ops':{key:o}})['ops'][key])
@@ -273,7 +298,7 @@ DRUN=set()   # 正在讲解的题，免得重复花钱
 async def decisions(q):
     mid=q.path_params['id']; b=await q.json() if q.method=='POST' else {}; pid=str(b.get('player') or q.query_params.get('player','')); m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None; c=cfg()
     if i is None: return bad('找不到这名玩家',404)
-    f=aifile(mid,pid); st=(rj(f) or {}).get('decide') or {}; L,rd=await asyncio.to_thread(decset,mid,pid,m,i,st)
+    f=aifile(mid,pid); st=((rj(f) or {}) if q.method=='GET' else rw(f)).get('decide') or {}; L,rd=await asyncio.to_thread(decset,mid,pid,m,i,st)
     full=lambda x:decfull(m,i,st,rd,x)
     if q.method=='GET': return ok(dict(items=await asyncio.to_thread(lambda:[full(x) for x in L])))
     x=next((x for x in L if x['id']==b.get('id')),None)
@@ -295,7 +320,7 @@ async def decisions(q):
         if ch not in {o['k'] for o in qs['options']} and not tx: return bad('先选一个，或者写一句你的想法')
         new=dict(choice=ch,text=tx,at=time.time())
     async with OPL:
-        dk=rj(f) or {}; d=dk.setdefault('decide',{}); d.setdefault('list',L); d.setdefault('ans',{})[x['id']]=new; u=dk.setdefault('usage',{})
+        dk=rw(f); d=dk.setdefault('decide',{}); d.setdefault('list',L); d.setdefault('ans',{})[x['id']]=new; u=dk.setdefault('usage',{})
         for k,v in tmp.get('usage',{}).items(): u[k]=(u.get(k,0)+v) if k!='unknown' else True
         wj(f,dk); st=d
     return ok(full(x))
@@ -335,23 +360,24 @@ async def topdf(q):
     except pdf.PDFError as e: return bad(str(e),500)
     return Response(b,media_type='application/pdf',headers={'Cache-Control':'no-store'})
 async def chat(q):
-    mid=q.path_params['id']; b=await q.json(); pid=b.get('player',''); m=rj(mdir(mid)/'analysis.json'); i=pickai(m,pid); c=cfg()
+    mid=q.path_params['id']; b=await q.json(); pid=b.get('player',''); m=rj(mdir(mid)/'analysis.json'); i=pickai(m,pid) if m else None; c=cfg()
     if i is None: return bad('找不到这名玩家',404)
     f=aifile(mid,pid)
-    if b.get('clear'): st=rj(f) or {}; st['chat']=[]; wj(f,st); return ok({})
+    if b.get('clear'): st=rw(f); st['chat']=[]; wj(f,st); return ok({})
     if not c['api_key']: return bad('还没有填 API 密钥，请先到「设置」里填写')
     text=str(b.get('q','')).strip()[:2000]
     if not text: return bad('请输入问题')
+    rw(f)   # 存不了就先别花钱
     async def gen():
         st=rj(f) or {}; use={}
         try:
             async for x in llm.chat(c,m,i,st,st.get('chat',[]),text,use):
                 if x.get('done'):
-                    st=rj(f) or {}; H=st.setdefault('chat',[]); H.append(dict(role='user',raw=x['rawq'],text=text)); H.append(dict(role='assistant',raw=x['raw'],text=x['text'],bad=x['bad'])); u=st.setdefault('usage',{})
+                    st=rw(f); H=st.setdefault('chat',[]); H.append(dict(role='user',raw=x['rawq'],text=text)); H.append(dict(role='assistant',raw=x['raw'],text=x['text'],bad=x['bad'])); u=st.setdefault('usage',{})
                     for k,v in use.items(): u[k]=(u.get(k,0)+v) if k!='unknown' else True
                     wj(f,st); yield 'data: '+json.dumps(dict(done=True,text=x['text'],bad=x['bad']),ensure_ascii=False)+'\n\n'
                 else: yield 'data: '+json.dumps(x,ensure_ascii=False)+'\n\n'
-        except llm.LLMError as e: yield 'data: '+json.dumps(dict(error=str(e)),ensure_ascii=False)+'\n\n'
+        except (llm.LLMError,BadFile) as e: yield 'data: '+json.dumps(dict(error=str(e)),ensure_ascii=False)+'\n\n'
     return StreamingResponse(gen(),media_type='text/event-stream',headers={'Cache-Control':'no-store'})
 def rows(pid):
     o=[]
@@ -396,9 +422,10 @@ class Guard:
             if h.get('host') not in good or (og and og.split('://')[-1] not in good) or (scope['method'] not in('GET','HEAD') and h.get('x-cs2')!='1'): return await bad('拒绝访问',403)(scope,rx,tx)
         await s.app(scope,rx,tx)
 async def onerr(q,e): return bad('请求有误',400)
+async def onbad(q,e): return bad(str(e),500)
 R=[Route('/',index),Route('/api/ping',ping),Route('/report',report),Route('/api/match/{id}/pdf',topdf,methods=['POST']),Route('/api/match/{id}/team',teamview),Route('/api/update',update,methods=['POST']),Route('/api/state',state),Route('/api/upload',upload,methods=['POST']),Route('/api/import',imp,methods=['POST']),Route('/api/job/{id}',job),Route('/api/match/{id}',match,methods=['GET','DELETE']),Route('/api/match/{id}/replay/{n:int}',replay),
  Route('/api/match/{id}/ai',ai,methods=['GET','POST']),Route('/api/match/{id}/chat',chat,methods=['POST']),Route('/api/match/{id}/op',op,methods=['POST']),Route('/api/match/{id}/decide',decisions,methods=['GET','POST']),Route('/api/match/{id}/pro',setpro,methods=['POST']),Route('/api/match/{id}/compare',comparison),Route('/api/homework',homework,methods=['GET','POST']),Route('/api/match/{id}/date',setdate,methods=['POST']),Route('/api/match/{id}/views',views,methods=['POST']),Route('/api/config',config,methods=['POST']),Route('/api/config/test',cfgtest,methods=['POST']),Route('/api/trends',trends,methods=['GET','POST']),Mount('/static',StaticFiles(directory=APP/'static'))]
-app=Guard(Starlette(routes=R,exception_handlers={ValueError:onerr,json.JSONDecodeError:onerr}))
+app=Guard(Starlette(routes=R,exception_handlers={ValueError:onerr,json.JSONDecodeError:onerr,BadFile:onbad}))
 def main():
     global PORT
     import urllib.request

@@ -109,6 +109,10 @@ class Book:
     def side(s,r,mine=True):
         x=r['side0'] if s.my==0 else ('CT' if r['side0']=='T' else 'T'); return x if mine else ('CT' if x=='T' else 'T')
     def res(s,r): return (s.us if r['winteam']==s.my else s.them)+'胜'
+    def hurt_text(s,e):
+        """道具伤害按人分开写。旧比赛只存了总数，就写明是几个人加起来的"""
+        if e.get('hits'): return '造成伤害 '+'、'.join(f'{s.c(v)} {n}' for v,n in e['hits'])
+        V=[s.c(v) for v in e['vict']]; return f"造成 {e['dmg']} 伤害（{V[0]}）" if len(V)==1 else f"{'、'.join(V)} 合计受到 {e['dmg']} 伤害，每人各多少不清楚"
     def event(s,e):
         c=s.c; h=f"[{e['id']}] {e['clock']} "
         if e['k']=='kill':
@@ -121,7 +125,7 @@ class Book:
                 en=[f"{c(p)} {d}秒" for p,d in e['en'] if d>=.5]; tm=[f"{'自己' if p==e['a'] else c(p)} {d}秒" for p,d in e['tm'] if d>=.5]
                 x.append('闪到敌人 '+'、'.join(en) if en else '没闪到敌人'); 
                 if tm: x.append('闪到己方 '+'、'.join(tm))
-            if e['dmg']: x.append(f"造成 {e['dmg']} 伤害（{'、'.join(c(v) for v in e['vict'])}）")
+            if e['dmg']: x.append(s.hurt_text(e))
             if e['tdmg']: x.append(f"误伤队友 {e['tdmg']}")
             return h+t+('；'+'，'.join(x) if x else '')
         if e['k']=='hurt': return h+f"{c(e['a'])} 用 {e['w']} 打了 {c(e['v'])} {e['dmg']} 血，{c(e['v'])} 剩 {e['hp']}"
@@ -250,6 +254,10 @@ class Book:
             T=[t.get('text') if isinstance(t,dict) else t for k in CLAIM for t in (x[k] if isinstance(x.get(k),list) else [x.get(k)])]; txt='。'.join(t for t in T if isinstance(t,str)); N=[]
             if not txt: return
             ids=list(dict.fromkeys((x['evidence'] if isinstance(x.get('evidence'),list) else [])+re.findall(r'R\d+-\d+',txt))); E=[(int(i[1:].split('-')[0]),s.ev[i]) for i in ids if i in s.ev]
+            rs={r for r,_ in E}|{int(z) for z in re.findall(r'(?<![A-Za-z])R(\d+)',txt)}
+            for r in rs&s.rn:   # 一颗道具炸到几个人，总伤害不能算到一个人头上
+                for e in s.m['rounds'][r-1]['ev']:
+                    if e['k']=='nade' and len(e.get('vict') or [])>1 and not any(n==e['dmg'] for _,n in e.get('hits') or []) and any(not re.search(r'合计|一共|总共|共|加起来|[两二三四五]人',z) and sum(v==s.me and '你' in z or bool(re.search(s.c(v)+r'(?!\d)',z)) for v in e['vict'])<2 for z in re.findall(r'[^。；]*(?<![\d.$])'+str(e['dmg'])+r' ?点? ?(?:伤害|血)[^。；]*',txt)): N.append(f"{e['dmg']} 伤害是 {len(e['vict'])} 个人加起来的，不是一个人")
             if E and '穿烟' in txt and any(e['k']=='kill' for _,e in E) and not any('穿烟' in (e.get('ex') or []) for _,e in E): N.append('引用的事件里没有穿烟击杀')
             dt=[abs(a['t']-b['t'])/64 for i,(r,a) in enumerate(E) for q,b in E[i+1:] if r==q]
             if dt:

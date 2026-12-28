@@ -48,6 +48,11 @@ def unit(m,me):
     x=next((x for x in m['deaths'] if x['v']==me and x['info']['util']['smoke']),None)
     if x: t('身上有烟却说没有','还有烟' in d(dict(text='你身上没有烟',evidence=[kid(x)])) and '还有烟' not in d(dict(text='你的烟没有扔，没有烟扔出去',evidence=[kid(x)])))
     a,b=next((a,b) for r in m['rounds'] for a in r['ev'] for b in r['ev'] if 640<=b['t']-a['t']<=1280); t('时间差算错会标出','对不上' in d(dict(text='3 秒后被打死',evidence=[a['id'],b['id']])) and not d(dict(text=f"{round((b['t']-a['t'])/64)} 秒后被打死",evidence=[a['id'],b['id']])))
+    x=next((e for r in m['rounds'] for e in r['ev'] if e['k']=='nade' and e['dmg'] and len(e['vict'])>1),None)
+    if x:
+        old={k:v for k,v in x.items() if k!='hits'}; h=dict(old,hits=[[x['vict'][0],x['dmg']-1],[x['vict'][1],1]]); T=bk.event(old),bk.event(h); w=f"{x['dmg']} 伤害"
+        t('多人受伤的道具按人写，旧比赛写明是合计','合计' in T[0] and f"{bk.c(x['vict'][0])} {x['dmg']-1}" in T[1] and w not in T[1],T)
+        if not x.get('hits') or not any(n==x['dmg'] for _,n in x['hits']): t('把几个人的伤害算到一个人头上会标出','加起来的' in d(dict(text=f'你被手雷打出 {w}',evidence=[x['id']])) and '加起来的' not in d(dict(text=f'手雷对两人合计 {w}',evidence=[x['id']])) and '加起来的' not in d(dict(text=f"手雷炸到 {bk.c(x['vict'][0])}、{bk.c(x['vict'][1])}，{w}",evidence=[x['id']])))
     t('报点说法会标出',bool(d(dict(text='队友没报点'))))
     end=[bk.left[[e['id'] for e in r['ev'] if e['id'] in bk.left][-1]] for r in m['rounds'] if '全歼' in r['reason']]; t('全歼回合剩余人数归零',end and all(0 in z for z in end),end)
     t('发给 AI 的资料里没有 None','None' not in facts+bk.duties()+llm.verdict_text(bk))

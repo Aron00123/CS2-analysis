@@ -13,7 +13,7 @@ from awpy import Demo
 import names as N
 import metrics as MT
 
-VERSION=6
+VERSION=7   # 7：道具事件多了 hits，写明每个人各受多少伤害
 TR=64.0
 T='terrorist'; CT='counter-terrorist'
 SIDE={T:'T',CT:'CT'}
@@ -196,7 +196,7 @@ class Engine:
             if path[-1][0]!=tt[-1]: path.append([tt[-1],round(X[-1]),round(Y[-1]),round(Z[-1])])
             typ='molotov' if key[3] in('molotov','incendiary','incgrenade') else key[3]
             z=s.zone(X[-1],Y[-1],Z[-1])
-            s.G.append(dict(t=tt[0],det=tt[-1],r=r['n'],a=a,type=typ,path=path,land=[X[-1],Y[-1],Z[-1]],zone=z,frm=s.pplace(a,tt[0]),blind=[],dmg=0,tdmg=0,vict=[],kills=0,early=tt[0]<r['fe'],
+            s.G.append(dict(t=tt[0],det=tt[-1],r=r['n'],a=a,type=typ,path=path,land=[X[-1],Y[-1],Z[-1]],zone=z,frm=s.pplace(a,tt[0]),blind=[],dmg=0,tdmg=0,vict=[],hits={},kills=0,early=tt[0]<r['fe'],
                             late=tt[0]>r['end']))
         for b in s.B:
             c=[q for q in s.G if q['type']=='flashbang' and q['a']==b['a'] and abs(q['det']-b['t'])<=6]
@@ -212,7 +212,7 @@ class Engine:
                 q=c[0]
                 if h['tk']: q['tdmg']+=h['dmg']
                 else: 
-                    q['dmg']+=h['dmg']
+                    q['dmg']+=h['dmg']; q['hits'][h['v']]=q['hits'].get(h['v'],0)+h['dmg']
                     if h['v'] not in q['vict']: q['vict'].append(h['v'])
                     if h['post']==0: q['kills']+=1
         s.G.sort(key=lambda q:q['t'])
@@ -880,7 +880,7 @@ class Engine:
                 ev.append(dict(t=k['t'],k='kill',a=k['a'],v=k['v'],ass=k['ass'],w=N.weapon(k['w']),ex=ex,ap=s.zh(s.pplace(k['a'],k['t'])) if k['a'] is not None else '',vp=s.zh(s.pplace(k['v'],k['t'])),after=k['after'],su=k['suicide']))
             for g in s.G:
                 if g['r']!=n or g['late']: continue
-                ev.append(dict(t=g['t'],k='nade',a=g['a'],type=g['type'],frm=s.zh(g['frm']),zone=s.zh(g['zone']),en=[[b['v'],rd(b['dur'])] for b in g['blind'] if not b['tk']],tm=[[b['v'],rd(b['dur'])] for b in g['blind'] if b['tk']],dmg=g['dmg'],tdmg=g['tdmg'],vict=g['vict']))
+                ev.append(dict(t=g['t'],k='nade',a=g['a'],type=g['type'],frm=s.zh(g['frm']),zone=s.zh(g['zone']),en=[[b['v'],rd(b['dur'])] for b in g['blind'] if not b['tk']],tm=[[b['v'],rd(b['dur'])] for b in g['blind'] if b['tk']],dmg=g['dmg'],tdmg=g['tdmg'],vict=g['vict'],hits=[[v,n] for v,n in g['hits'].items()]))
             for b in s.BM:
                 if b['e']=='drop' and not any(k['r']==n and k['v']==b['p'] and abs(k['t']-b['t'])<=4 for k in s.K): continue
                 if b['r']==n and b['e'] in('finish_plant','start_defuse','finish_defuse','defused','explode','exploded','drop') and r['fe']<=b['t']<=r['off']: ev.append(dict(t=b['t'],k='bomb',e=b['e'],a=b['p'],site=r['site'],zone=s.zh(s.pplace(b['p'],b['t'])) if b['p'] is not None else ''))
