@@ -150,6 +150,26 @@ def numbers(f,m):
         if x['id'].split('-')[0]!=y['id'].split('-')[0]: continue
         def d2(s): o=dict(text=s,evidence=[x['id'],y['id']]); bk.doubts(o); return '没有击杀' in o.get('fact_note','')
         if any(d2(s) for s in(f'{a} 击杀 {b}、{c} 在近点击杀 {q}',f'{c} 补掉刚击杀 {b} 的 {q}',f'闪到{q} 3.1秒、{b} 2.0秒后击杀{q}')): bad.append((x['id'],'误报'))
+    # 2026-12-28 真实整场输出里误报过的句子：换成这场的人，说对不标，换错人要标
+    def note(s,*E): o=dict(text=s,evidence=[e['id'] for e in E]); bk.doubts(o); return '没有击杀' in o.get('fact_note','')
+    n=0
+    for r in m['rounds']:
+        K=[e for e in r['ev'] if e['k']=='kill' and e['a'] is not None and not e['su'] and m['players'][e['a']]['team']!=m['players'][e['v']]['team']]
+        for x,y in zip(K,K[1:]):
+            a,b,c,q=bk.c(x['a']),bk.c(x['v']),bk.c(y['a']),bk.c(y['v'])
+            if a==c and b!=q:
+                bad+=[(x['id'],'误报',s) for s in(f'{a} 在中路上端击杀 {b} 后又在警家收掉 {q}',f'{a} 连续击杀 {b}、{q} 并守住包点',f'{a} 连续击杀 {b}、{q} 并击杀 {b}',f'{a} 击杀 {b} 并击杀 {q}') if note(s,x,y)]
+            if len({a,b,c,q})<4: continue
+            n+=1; ok=[f'{a} 用 MP7 先击杀 {b}，随后再击杀 {b}',f'之后 {a} 击杀 {b}、{c} 穿烟击杀 {q}，每次少人都没有换回人',f'由 {a}、{c} 先后击杀 {b}、{q} 并在 B 点下包',f'1:05 被 {b} 打到剩 73 血后穿烟击杀 {b}']
+            no=[f'之后 {a} 击杀 {q}、{c} 穿烟击杀 {b}',f'由 {a}、{c} 先后击杀 {q}、{b}',f'{a} 用 MP7 击杀 {q}']
+            bad+=[(x['id'],'误报',s) for s in ok if note(s,x,y)]+[(x['id'],'没抓到',s) for s in no if not note(s,x,y)]
+    t(f'真实句子的几种写法不误报，换错人能抓到（{n} 组）',n>5 and not bad,bad[:5])
+    e=next((e for r in m['rounds'] for e in r['ev'] if e['k']=='nade' and e['tdmg'] and not e['dmg'] and not e['vict']),None)
+    if e:
+        f=next(p for p in range(10) if p!=e['a'] and m['players'][p]['team']==m['players'][e['a']]['team']); g=lambda w,i,v:ck(bk,who=bk.c(w),item=i,value=v,ev=e['id'])[1]
+        t('误伤队友的伤害：填对放行，填错标出，伤的是谁不清楚就不判',not g(e['a'],'造成伤害',e['tdmg']) and g(e['a'],'造成伤害',e['tdmg']+7) and not g(f,'受到伤害',e['tdmg']) and g(next(p for p in range(10) if m['players'][p]['team']!=m['players'][e['a']]['team']),'受到伤害',e['tdmg']))
+    X=[(r,bk.round(r)) for r in m['rounds']]; t('每回合都写明几点下包、下在哪，没下包也写明',all(('下包：这回合没有下包' in x)==(not r['plant']) and (not r['plant'] or re.search(r'下包：\d:\d\d，[AB] 点',x)) for r,x in X))
+    D=[d for d in m['deaths'] if '切着刀或道具' in d['tags']]; t(f'手里不是枪时写明拿着什么（{len(D)} 次）',all('拿着'+d['myw'] in bk.tags(d) and '切着刀或道具' not in bk.tags(d) for d in D),[bk.tags(d) for d in D][:3])
     t('正文里谁杀了谁、哪次穿烟，说错会标出、说对不误报',not bad,bad[:5])
     t('认不出的项目、旧比赛没有的数据不乱标',not any(ck(bk,**k)[1] for k in(dict(who='P1',item='瞎编的',value=1),dict(who='P77',item='ADR',value=1),dict(who='P1',item='造成伤害',value=5),dict(who='P1',item='ADR'),dict(who='P1',item='ADR',value='很高'),dict(who='P1',item='死因次数',of='没有这种死因',value=2))) and claims.check(bk,dict(nums='x'))==([],[],0) and claims.check(bk,dict(nums=['x',None]))==([],[],0))
     a,b=next((a,b) for a in range(10) for b in range(10) if m['players'][a]['aim']['cross'] and m['players'][b]['aim']['cross'] and abs(m['players'][a]['aim']['cross']-m['players'][b]['aim']['cross'])>.5); v=m['players'][b]['aim']['cross']; o=dict(text=f'{bk.c(a)} 的预瞄偏差是 {v}°',evidence=[]); bk.check(o,None,facts); z=dict(o,nums=[dict(who=bk.c(a),item='预瞄偏差',value=v)]); bk.check(z,None,facts)

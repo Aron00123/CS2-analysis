@@ -52,9 +52,10 @@ def real(bk,c):
         if it=='离死者米数': L=bk.near.get(e['id']); return UNKNOWN if L is None else [d for p,_,d in L if p==i] or 'none'
         if it=='闪白秒数': return [d for p,d in (e.get('en') or [])+(e.get('tm') or []) if p==i] or 'none'
         if it=='剩余血量': return [e['hp']] if e['k']=='hurt' and e['v']==i else [0] if e['k']=='kill' and e['v']==i else 'none'
-        if it=='造成伤害': return [e['dmg']]+[n for _,n in e.get('hits') or []] if e['k'] in('hurt','nade') and e['a']==i else 'none'
+        if it=='造成伤害': return [e['dmg']]+[n for _,n in e.get('hits') or []]+([e['tdmg']] if e.get('tdmg') else []) if e['k'] in('hurt','nade') and e['a']==i else 'none'
         if e['k']=='hurt': return [e['dmg']] if e['v']==i else 'none'
         if e['k']=='nade' and i in (e.get('vict') or []): return [n for v,n in e['hits'] if v==i] if e.get('hits') else [e['dmg']] if len(e['vict'])==1 else UNKNOWN
+        if e['k']=='nade' and e.get('tdmg') and m['players'][i]['team']==m['players'][e['a']]['team']: return UNKNOWN   # 误伤队友只存了总数，不知道伤的是谁
         return UNKNOWN if e['k']=='kill' and e['v']==i else 'none'
     p=m['players'][i]; g=p['sides'][sd] if sd else p
     if it in P: v=(g.get(P[it][0]) or {}).get(P[it][1],UNKNOWN); return v if v is UNKNOWN or v is None else [v]

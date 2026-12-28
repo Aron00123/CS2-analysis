@@ -40,7 +40,7 @@ def audit(m,me,st,folder=None):
             for k,t in x.items():
                 if not isinstance(t,str) or k in('num_note','fact_note','check_note'): continue
                 for z in EMPTY.findall(t): L.append(('空话',f'{w}.{k}',f'「{z}」：{t[:60]}'))
-                for c,z in re.findall(r'(P(?:10|[1-9])(?!\d)|你)[^，。；P你]{0,8}?('+'|'.join(ROLE)+')',t):
+                for c,z in re.findall(r'((?<![A-Za-z])P(?:10|[1-9])(?!\d)|你)[^，。；P你]{0,8}?('+'|'.join(ROLE)+')',t):
                     i=me if c=='你' else bk.idx.get(c); r=R.get(i,set())-{None}
                     if r and z not in r: L.append(('职责',f'{w}.{k}',f"说 {c} 是{z}，程序认的是{'、'.join(sorted(r))}"))
     return L

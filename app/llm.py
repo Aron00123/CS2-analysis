@@ -101,7 +101,7 @@ class Book:
     def left_text(s,e): return f"，场上剩 {s.us} {s.left[e['id']][0]} 对 {s.left[e['id']][1]}"+(f' {s.them}' if s.whole else '') if e['id'] in s.left else ''
     def tags(s,d):
         e=s.how.get((d['r'],d['v'],d['t'])) or {}; x=[z for z in ('穿烟','穿墙') if z in (e.get('ex') or [])]
-        return '、'.join('和'.join(x)+'被打' if t=='穿烟/穿墙被打' and x else t for t in d['tags'])
+        return '、'.join('和'.join(x)+'被打' if t=='穿烟/穿墙被打' and x else '拿着'+d['myw'] if t=='切着刀或道具' and d.get('myw') else t for t in d['tags'])
     def notes(s,d):
         """死亡备注：写明最近的队友是谁，刚击杀过人就写明隔了多久、挪了多远"""
         o=[]; q=(d.get('info') or {}).get('mate_p')
@@ -167,6 +167,7 @@ class Book:
             L.append(f"{s.us if t['side']==my else s.them} {t['side']} 经济：{t['buy']}，全队装备 ${t['eq']}。"+'；'.join(f"{s.c(q['p'])} {q['w'] or '手枪'}{'+甲' if q['arm'] else ' 无甲'}，闪{q['u'][0]}烟{q['u'][1]}雷{q['u'][2]}火{q['u'][3]}"+(f"（{q['flag']}）" if q['flag'] else '') for q in t['pl']))
         L.append('存活队员站位（开局后秒数）：'+'；'.join(f"{k if '包' in k else k+'秒'} T[{'、'.join(f'{z}×{n}' for z,n in v['T'].items())}] CT[{'、'.join(f'{z}×{n}' for z,n in v['CT'].items())}]" for k,v in r['pos'].items()))
         if walk: L.append('每个人的路线（到达点位的时刻，只是路过的不写）：'+'；'.join(f"{s.c(p)} "+'→'.join(f'{W.clock(s.m,r,t)} {z}' for t,z in walk[p]) for p in s.code if p in walk))
+        L.append('下包：'+(f"{W.clock(s.m,dict(r,plant=None),r['plant'])}，{r['site'] or '?'} 点" if r['plant'] else '这回合没有下包'))
         L.append('事件：'); L+=[s.event(e) for e in r['ev']]
         if r.get('wiped'): L.append(s.wiped_text(r))
         ds=[d for d in s.m['deaths'] if d['r']==r['n'] and (s.whole or s.P[d['v']]['team']==s.my)]
@@ -256,7 +257,7 @@ class Book:
                         for i in z:
                             if i in s.ev and (rn is None or i.startswith(f'R{rn}-')): good.append(i)
                             else: bad+=1
-                    txt=str(x.get('text') or x.get('detail') or x.get('what') or ''); good=list(dict.fromkeys(good)); said={s.idx[c] for c in re.findall(r'P(?:10|[1-9])(?!\d)',txt) if c in s.idx}
+                    txt=str(x.get('text') or x.get('detail') or x.get('what') or ''); good=list(dict.fromkeys(good)); said={s.idx[c] for c in re.findall(r'(?<![A-Za-z])P(?:10|[1-9])(?!\d)',txt) if c in s.idx}
                     if isinstance(x.get('p'),int): said={x['p']}        # 逐人评价：依据里要有被评价的人
                     elif s.me is not None and re.search(r'你(?!们|方|说)',txt): said.add(s.me)
                     seen=set().union(*[actors(s.ev[i])|s.by.get(i,set())|({q for q,_,_ in s.near.get(i,[])} if re.search(r'米|补|离|距|跟上|身边|附近',txt) else set()) for i in good]) if good else set()   # 说站位和补枪时，当时在场的队友也算
@@ -285,12 +286,18 @@ class Book:
             rs={r for r,_ in E}|{int(z) for z in re.findall(r'(?<![A-Za-z])R(\d+)',txt)}
             for r in rs&s.rn:   # 一颗道具炸到几个人，总伤害不能算到一个人头上
                 for e in s.m['rounds'][r-1]['ev']:
-                    if e['k']=='nade' and len(e.get('vict') or [])>1 and not any(n==e['dmg'] for _,n in e.get('hits') or []) and any(not re.search(r'合计|一共|总共|共|加起来|[两二三四五]人',z) and sum(v==s.me and '你' in z or bool(re.search(s.c(v)+r'(?!\d)',z)) for v in e['vict'])<2 for z in re.findall(r'[^。；]*(?<![\d.$])'+str(e['dmg'])+r' ?点? ?(?:伤害|血)[^。；]*',txt)): N.append(f"{e['dmg']} 伤害是 {len(e['vict'])} 个人加起来的，不是一个人")
+                    if e['k']=='nade' and len(e.get('vict') or [])>1 and not any(n==e['dmg'] for _,n in e.get('hits') or []) and any(not re.search(r'合计|一共|总共|共|加起来|[两二三四五]人',z) and sum(v==s.me and '你' in z or bool(re.search(r'(?<![A-Za-z])'+s.c(v)+r'(?!\d)',z)) for v in e['vict'])<2 for z in re.findall(r'[^。；]*(?<![\d.$])'+str(e['dmg'])+r' ?点? ?(?:伤害|血)[^。；]*',txt)): N.append(f"{e['dmg']} 伤害是 {len(e['vict'])} 个人加起来的，不是一个人")
             if E and '穿烟' in txt and any(e['k']=='kill' for _,e in E) and not any('穿烟' in (e.get('ex') or []) for _,e in E): N.append('引用的事件里没有穿烟击杀')
-            kl=[e for r in rs&s.rn for e in s.m['rounds'][r-1]['ev'] if e['k']=='kill']; C=r'(P(?:10|[1-9]))(?!\d)'; M=r'((?:P(?:10|[1-9])(?!\d)(?! ?(?:在|用|从|把|又|先|再|连|补|收|打|也|击杀|爆头|随后))(?:、| ?和 ?)?)+)'; KILL=r'(?:击杀|打死|杀掉|收掉|爆头)了? ?'; each=lambda t:re.findall(C,t)
-            for a,mid,b in [(a,mid,b) for a,mid,L in re.findall(C+r'([^，。；：、（P你]{0,14}?)'+KILL+M,txt) for b in each(L)] if kl else []:   # 谁杀了谁
-                if a in s.idx and b in s.idx and not re.search(r'被|没|未|想|要|能|可|去|补|刚|秒|的|和',mid) and not any(e['a']==s.idx[a] and e['v']==s.idx[b] for e in kl): 
-                    w=next((e for e in kl if e['v']==s.idx[b]),None); N.append(f'{a} 没有击杀 {b}'+(f"，{b} 是被 {s.c(w['a'])} 击杀的" if w and w['a'] is not None and len({e['a'] for e in kl if e['v']==s.idx[b]})==1 else ''))
+            kl=[e for r in rs&s.rn for e in s.m['rounds'][r-1]['ev'] if e['k']=='kill']; PP=r'(?<![A-Za-z])P(?:10|[1-9])(?!\d)'; AND=r'(?:、| ?和 ?)'; KILL=r'(?:击杀|打死|杀掉|收掉|爆头)了? ?'; MID=r'(?:MP\d|[^，。；：、（P你]){0,14}?'; each=lambda t:re.findall(PP,t)
+            M=rf'({PP}(?:{AND}{PP}(?! ?(?:在|用|从|把|先|连|补|收|打))(?!(?! ?(?:并|后|又|再|也|随后|接着|然后|之后)){MID}{KILL}))*)'   # 被杀的几个人；“P7、P4 穿烟击杀 P6”里的 P4 是下一句的主语，不算
+            for z in re.finditer(rf'({PP}(?:{AND}{PP})*)({MID}){KILL}{M}',txt) if kl else []:   # 谁杀了谁
+                A,mid,V=each(z[1]),z[2],each(z[3])
+                if re.search(r'(?:被|把|对|向|给|帮) ?$',txt[:z.start()]) or re.search(r'被|没|未|想|要|能|可|去|补|刚|秒|的|和',mid) or not all(c in s.idx for c in A+V): continue
+                same=len(A)>1 and len(A)==len(V) and re.search(r'先后|依次|分别',mid)   # “P7、P6 先后击杀 P2、P1”按顺序对应
+                for n,b in enumerate(V):
+                    K=[A[n]] if same else A
+                    if any(e['a']==s.idx[a] and e['v']==s.idx[b] for e in kl for a in K): continue
+                    w=next((e for e in kl if e['v']==s.idx[b]),None); N.append(f"{'、'.join(K)} 没有击杀 {b}"+(f"，{b} 是被 {s.c(w['a'])} 击杀的" if w and w['a'] is not None and len({e['a'] for e in kl if e['v']==s.idx[b]})==1 else ''))
             for b in dict.fromkeys([b for L in re.findall(r'穿烟[^，。；、P你]{0,4}'+KILL+M,txt) for b in each(L)]+[b for L in re.findall(M+r' ?(?:依次|先后|都|也)?[^，。；、P]{0,14}被[^，。；、]{0,12}穿烟',txt) for b in each(L)]) if kl else []:   # 哪一次是穿烟
                 z=[e for e in kl if b in s.idx and e['v']==s.idx[b]]
                 if z and not any('穿烟' in (e.get('ex') or []) for e in z): N.append(f'{b} 这次阵亡不是穿烟')
@@ -306,7 +313,7 @@ class Book:
                 u=(d.get('info') or {}).get('util') or {}
                 for zh,k in(('烟','smoke'),('闪','flash'),('火','fire'),('手雷','he')):
                     if u.get(k) and re.search(r'(?:你|身上|手里|手上)[^，。；]{0,8}没有(?:[^，。；]{0,4}没有)?'+zh+r'(?![^，。；]{0,4}(?:扔|交|用|丢|封|落|出))',txt): N.append(f'你阵亡时身上还有{zh}')
-                if '切着刀或道具' in d.get('tags',[]) and re.search(r'(?:主动|强行)?拉(?:枪|出去)|对枪|先开枪',txt) and not re.search(r'切着|拿着刀|切刀|没拿枪|收枪',txt): N.append('你阵亡时手里不是枪，不是正常对枪')
+                if '切着刀或道具' in d.get('tags',[]) and re.search(r'(?:主动|强行)?拉(?:枪|出去)|对枪|先开枪',txt) and not re.search(r'切着|拿着(?:刀|C4|手雷|闪|烟|燃烧)|切刀|没拿枪|收枪',txt): N.append('你阵亡时手里不是枪，不是正常对枪')
             if x.get('p',s.me)==s.me:
                 for z in re.finditer(r'(?:^|(?<=[。；]))([^。；]*?队友[^。；P]{0,12}?(\d+) 次[^。；P]{0,14}?补掉 ?(\d+) 次)',txt):
                     if not re.search(r'P\d|「',z[1]) and s.mytrades() and (z[2],z[3]) not in s.mytrades(): N.append(f'“{z[2]} 次里补掉 {z[3]} 次”不是你的数字，可能是把队友的写成了你的')
@@ -406,7 +413,7 @@ SYS="""你是一名严谨的 CS2 教练，用简体中文给玩家做复盘。�
 13. 人数只看击杀事件末尾的“场上剩”，不要自己数。时间差也不要自己算，需要时直接写两个时刻。
 14. 击杀后不到 2 秒就阵亡，是对方补枪快，来不及换位，不能说成“贪枪”“不换位”。这种情况要看开枪前的站位同时暴露给了谁、有没有队友能补。
 15. 穿烟、穿墙、闪白只能用在事件里这样标注的那一次。把几次事件归成同一类时，每一次都要符合。
-16. 程序归因写了“切着刀或道具”，说明当时手里不是枪，不要写成主动拉枪或对枪。经济那一行是买完时的道具，之后可能捡到或用掉，阵亡时剩什么看死亡归因。
+16. 程序归因写了“拿着刀”“拿着闪光弹”这类，说明当时手里不是枪，是什么就写什么，不要写成主动拉枪或对枪。经济那一行是买完时的道具，之后可能捡到或用掉，阵亡时剩什么看死亡归因。
 17. 每个人的数字只属于那个人。写“你”的次数时，只用你自己那几行，不要拿队友职责里的数字。
 18. 点位只用事实里出现过的名字，不要写自己编的投掷点或缩写。
 分析顺序（像教练看录像那样）：先看局势（人数、经济、时间、包在哪），再看决策（该不该在这时去这个位置、该不该打这一枪），再看配合（有没有人能补、道具有没有到位），最后才是枪法。决策错了就算枪赢了也要指出，决策对了但枪没打过不算决策失误。抓反复出现的问题，不要罗列零碎小错。"""
