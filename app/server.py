@@ -6,7 +6,7 @@ from starlette.responses import JSONResponse, FileResponse, Response, StreamingR
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 import uvicorn
-import llm, metrics, decide, pro, pdf, team
+import llm, metrics, decide, pro, pdf, team, where
 ROOT=Path(__file__).resolve().parent.parent; APP=ROOT/'app'; DATA=ROOT/'data'; MAT=DATA/'matches'; INBOX=ROOT/'demo放这里'; UP=DATA/'upload'
 for d in (MAT,INBOX,UP): d.mkdir(parents=True,exist_ok=True)
 CFG=ROOT/'config.json'; JOBS={}; PORT=int(os.environ.get('CS2_PORT','8730')); PARSE=asyncio.Semaphore(1); TASKS=set()
@@ -43,6 +43,16 @@ def bad(m,s=400): return JSONResponse({'error':m},s)
 def mdir(i): 
     if not re.fullmatch(r'[0-9a-f]{14}',i): raise ValueError
     return MAT/i
+def reps(i):
+    """按回合号取回放，没有或读不出来就是 None"""
+    d=mdir(i)/'replay'
+    def rd(n):
+        try: return json.loads(gzip.decompress((d/f'{n}.json.gz').read_bytes()))
+        except (OSError,EOFError,ValueError): return None
+    return rd
+def getm(i):
+    """读一场比赛，旧版本缺的能从回放补就补上。只在内存里补，要写回 analysis.json 的地方别用它"""
+    return where.upgrade(rj(mdir(i)/'analysis.json'),reps(i))
 def bg(c): t=asyncio.create_task(c); TASKS.add(t); t.add_done_callback(TASKS.discard); return t
 def pickai(m,pid): return -1 if pid=='all' else pick(m,pid)   # 整场 AI 分析用 all，存成 ai_all.json，和个人的互不影响
 def pick(m,pid): return next((i for i,p in enumerate(m['players']) if p['id']==str(pid)),None)
@@ -59,7 +69,7 @@ def matches(pros=False):
     o=[]; P=proids()
     for f in MAT.glob('*/analysis.json'):
         if not pros and f.parent.name in P: continue
-        m=rj(f)
+        m=where.upgrade(rj(f))
         if m: o.append(m)
     return sorted(o,key=lambda m:-(m.get('mtime') or 0))
 
@@ -110,9 +120,9 @@ async def imp(q):
 async def job(q): 
     j=JOBS.get(q.path_params['id']); return ok(j) if j else bad('任务不存在',404)
 async def match(q):
-    d=mdir(q.path_params['id'])
+    i=q.path_params['id']; d=mdir(i)
     if q.method=='DELETE': shutil.rmtree(d,ignore_errors=True); return ok({})
-    m=rj(d/'analysis.json')
+    m=getm(i)
     if not m: return bad('找不到这场比赛',404)
     me=cfg()['me']; i=pick(m,me) if me else None
     if i is not None: m['homework']=hwdone(m,i)
@@ -133,7 +143,7 @@ def versus(m,me):
     i=m['id']; ms=[x for x in matches(True) if x['id'] in proids() and x['id']!=i and x['map']==m['map']]
     return dict(isPro=i in proids(),pros=[dict(id=x['id'],file=x.get('file'),score=x['score']) for x in ms],groups=pro.compare(prosamples(i,me),[s for x in ms for s in prosamples(x['id'])]) if ms else [])
 async def comparison(q):
-    i=q.path_params['id']; m=rj(mdir(i)/'analysis.json')
+    i=q.path_params['id']; m=getm(i)
     if not m: return bad('找不到这场比赛',404)
     me=pick(m,q.query_params.get('player') or cfg()['me'])
     if me is None: return bad('先选出你是谁')
@@ -172,7 +182,7 @@ def aifile(mid,pid):
     if not re.fullmatch(r'\d{1,20}|all',str(pid)): raise ValueError
     return mdir(mid)/f'ai_{pid}.json'
 async def ai(q):
-    mid=q.path_params['id']; pid=q.query_params.get('player',''); m=rj(mdir(mid)/'analysis.json'); i=pickai(m,pid) if m else None
+    mid=q.path_params['id']; pid=q.query_params.get('player',''); m=getm(mid); i=pickai(m,pid) if m else None
     if i is None: return bad('找不到这名玩家',404)
     f=aifile(mid,pid); st=(rj(f) or {}) if q.method=='GET' else rw(f)
     if q.method=='GET':
@@ -203,8 +213,8 @@ async def ai(q):
             for k,v in st['usage'].items(): u[k]=True if k=='unknown' else u.get(k,0)+v-last.get(k,0); last[k]=v
             wj(f,dk)
         try:
-            if kind=='verdict': await llm.run_verdict(c,m,i,st,save,pr,(rj(f) or {}).get('views'))
-            else: await llm.run_match(c,m,i,st,save,pr,'' if i<0 else hwtext(m,i))
+            if kind=='verdict': await llm.run_verdict(c,m,i,st,save,pr,(rj(f) or {}).get('views'),reps(mid))
+            else: await llm.run_match(c,m,i,st,save,pr,'' if i<0 else hwtext(m,i),reps(mid))
             j.update(state='done',p=100,msg='完成')
         except llm.LLMError as e: j.update(state='fail',msg=str(e))
         except BadFile as e: j.update(state='fail',msg=str(e))
@@ -246,7 +256,7 @@ async def homework(q):
     b=await q.json(); pid=str(b.get('player') or cfg()['me']); L=hwload(pid,True)
     if not re.fullmatch(r'\d{1,20}',pid): return bad('先选出你是谁')
     if b.get('remove'): hwsave(pid,[h for h in L if h['id']!=b['remove']]); return ok({})
-    m=rj(mdir(str(b.get('match','')))/'analysis.json'); i=pick(m,pid) if m else None
+    m=getm(str(b.get('match',''))); i=pick(m,pid) if m else None
     if i is None: return bad('找不到这场比赛')
     h=metrics.clean(m,i,str(b.get('metric','')),str(b.get('param') or ''),b.get('target'))
     if not h: return bad('这一项在这场比赛里没法当作业')
@@ -254,13 +264,13 @@ async def homework(q):
     if not same and len(L)>=5: return bad('作业最多 5 条，先完成或移除几条。一次盯太多反而改不掉')
     L=[x for x in L if x not in same]; L.append(dict(h,id=uuid.uuid4().hex[:8],match=m['id'],mtime=m.get('mtime') or 0,created=time.time(),why=str(b.get('why') or '')[:200])); hwsave(pid,L); return ok(L[-1])
 async def views(q):
-    mid=q.path_params['id']; b=await q.json(); pid=str(b.get('player','')); f=aifile(mid,pid); ids={p['id'] for p in (rj(mdir(mid)/'analysis.json') or {'players':[]})['players']}
+    mid=q.path_params['id']; b=await q.json(); pid=str(b.get('player','')); f=aifile(mid,pid); ids={p['id'] for p in (getm(mid) or {'players':[]})['players']}
     if pid not in ids: return bad('找不到这名玩家',404)
     pl={k:dict(tag=str(v.get('tag',''))[:10],note=str(v.get('note',''))[:300]) for k,v in (b.get('players') or {}).items() if k in ids and isinstance(v,dict) and (v.get('tag') or v.get('note'))}
     async with OPL: st=rw(f); st['views']=dict(players=pl,note=str(b.get('note',''))[:1000]); wj(f,st)
     return ok({})
 async def op(q):
-    mid=q.path_params['id']; b=await q.json(); pid=str(b.get('player','')); m=rj(mdir(mid)/'analysis.json'); i=pickai(m,pid) if m else None; c=cfg()
+    mid=q.path_params['id']; b=await q.json(); pid=str(b.get('player','')); m=getm(mid); i=pickai(m,pid) if m else None; c=cfg()
     if i is None: return bad('找不到这名玩家',404)
     p,rn,t=int(b['p']),int(b['r']),int(b['t']); rf=mdir(mid)/'replay'/f'{rn}.json.gz'
     if not(0<=p<len(m['players'])) or not rf.exists(): return bad('找不到这个时刻',404)
@@ -296,7 +306,7 @@ def decfull(m,i,st,rd,x):
     return o
 DRUN=set()   # 正在讲解的题，免得重复花钱
 async def decisions(q):
-    mid=q.path_params['id']; b=await q.json() if q.method=='POST' else {}; pid=str(b.get('player') or q.query_params.get('player','')); m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None; c=cfg()
+    mid=q.path_params['id']; b=await q.json() if q.method=='POST' else {}; pid=str(b.get('player') or q.query_params.get('player','')); m=getm(mid); i=pick(m,pid) if m else None; c=cfg()
     if i is None: return bad('找不到这名玩家',404)
     f=aifile(mid,pid); st=((rj(f) or {}) if q.method=='GET' else rw(f)).get('decide') or {}; L,rd=await asyncio.to_thread(decset,mid,pid,m,i,st)
     full=lambda x:decfull(m,i,st,rd,x)
@@ -329,11 +339,11 @@ def whole(m):
     try: return team.analyze(m)
     except (KeyError,TypeError,IndexError): return None
 async def teamview(q):
-    m=rj(mdir(q.path_params['id'])/'analysis.json')
+    m=getm(q.path_params['id'])
     return ok(dict(team=await asyncio.to_thread(whole,m))) if m else bad('找不到这场比赛',404)
 def reportdata(mid,pid,unset=False):
     """导出用的全部内容，只读不写。没答的决策题不放，免得剧透；玩家写的对队友的看法也不放，免得发给别人时尴尬"""
-    m=rj(mdir(mid)/'analysis.json'); i=pick(m,pid) if m else None
+    m=getm(mid); i=pick(m,pid) if m else None
     if i is None: return None
     M=(rj(APP/'static'/'map_data.json',{}) or {}).get(m['map'])
     if unset:   # 没选复盘对象：不带任何人的个人内容，只带整场的 AI 分析（做过才有）
@@ -353,14 +363,14 @@ async def report(q):
     return Response((APP/'static'/'report.html').read_text(encoding='utf-8').replace('__DATA__',j),media_type='text/html',headers={'Cache-Control':'no-store'})
 PDFL=asyncio.Lock()
 async def topdf(q):
-    mid=q.path_params['id']; pid=q.query_params.get('player',''); m=rj(mdir(mid)/'analysis.json')
+    mid=q.path_params['id']; pid=q.query_params.get('player',''); m=getm(mid)
     if not m or pick(m,pid) is None: return bad('找不到这场比赛或这名玩家',404)
     try:
         async with PDFL: b=await asyncio.to_thread(pdf.make,f'http://127.0.0.1:{PORT}/report?id={mid}&player={pid}'+('&unset=1' if q.query_params.get('unset') else ''))
     except pdf.PDFError as e: return bad(str(e),500)
     return Response(b,media_type='application/pdf',headers={'Cache-Control':'no-store'})
 async def chat(q):
-    mid=q.path_params['id']; b=await q.json(); pid=b.get('player',''); m=rj(mdir(mid)/'analysis.json'); i=pickai(m,pid) if m else None; c=cfg()
+    mid=q.path_params['id']; b=await q.json(); pid=b.get('player',''); m=getm(mid); i=pickai(m,pid) if m else None; c=cfg()
     if i is None: return bad('找不到这名玩家',404)
     f=aifile(mid,pid)
     if b.get('clear'): st=rw(f); st['chat']=[]; wj(f,st); return ok({})
@@ -371,7 +381,7 @@ async def chat(q):
     async def gen():
         st=rj(f) or {}; use={}
         try:
-            async for x in llm.chat(c,m,i,st,st.get('chat',[]),text,use):
+            async for x in llm.chat(c,m,i,st,st.get('chat',[]),text,use,reps(mid)):
                 if x.get('done'):
                     st=rw(f); H=st.setdefault('chat',[]); H.append(dict(role='user',raw=x['rawq'],text=text)); H.append(dict(role='assistant',raw=x['raw'],text=x['text'],bad=x['bad'])); u=st.setdefault('usage',{})
                     for k,v in use.items(): u[k]=(u.get(k,0)+v) if k!='unknown' else True

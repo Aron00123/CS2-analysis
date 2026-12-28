@@ -1,7 +1,7 @@
 """DeepSeek（或任何 OpenAI 兼容接口）复盘。模型只看整理好的事实，每条结论都要带事件编号，由程序核对。"""
 import json, re, math, asyncio, time, datetime
 import httpx
-import metrics as MT, team
+import metrics as MT, team, where as W
 
 DEFAULT=dict(base_url='https://api.deepseek.com',api_key='',model_round='deepseek-flash',model_match='deepseek-v4-pro',effort='high',anon=True,style='roast')
 # 每百万 token 美元价：(缓存命中, 未命中, 输出)，非高峰；高峰翻倍。2026-12 官网价，仅用于估算
@@ -64,8 +64,9 @@ def digits(t,unit=False):
 def pc(v,u='%'): return '样本不足' if v is None else f'{v}{u}'
 NZ={'flashbang':'闪光','smoke':'烟雾','he':'手雷','molotov':'燃烧弹','decoy':'诱饵'}
 class Book:
-    def __init__(s,m,me,anon=True):
-        """me 是复盘对象的序号；-1 表示整场分析，不针对谁，两队叫 A 队、B 队"""
+    def __init__(s,m,me,anon=True,rd=None):
+        """me 是复盘对象的序号；-1 表示整场分析，不针对谁，两队叫 A 队、B 队。rd 按回合号取回放，给了才有每个人的位置"""
+        s.rd=rd; s.walk={}; s.near={}
         s.m=m; s.whole=me<0; s.me=None if s.whole else me; s.P=m['players']; s.my=0 if s.whole else s.P[me]['team']; s.anon=anon; s.us,s.them=team.N if s.whole else ('我方','敌方')
         order=[i for i,p in enumerate(s.P) if p['team']==s.my]+[i for i,p in enumerate(s.P) if p['team']!=s.my]
         s.code={i:f'P{n+1}' for n,i in enumerate(order)}; s.idx={v:k for k,v in s.code.items()}
@@ -84,6 +85,19 @@ class Book:
                 if e['k']!='kill': continue
                 s.how[(r['n'],e['v'],e['t'])]=e
                 if not e['after'] and n[s.P[e['v']]['team']]: n[s.P[e['v']]['team']]-=1; s.left[e['id']]=(n[s.my],n[1-s.my])
+    def load(s,r):
+        """取这一回合每个人的路线，以及每次阵亡时队友在哪"""
+        n=r['n']
+        if n not in s.walk:
+            rep=s.rd(n) if s.rd else None; s.walk[n]=W.routes(s.m,r,rep) if rep else {}
+            if rep: s.near.update(W.mates(s.m,r,rep))
+        return s.walk[n]
+    def near_text(s,e): return '；'+s.c(e['v'])+' 的队友：'+('、'.join(f'{s.c(q)} {z} {d}米' for q,z,d in s.near[e['id']]) or '都已阵亡') if e['id'] in s.near else ''
+    def wiped_text(s,r):
+        w=r.get('wiped')
+        if not w: return ''
+        k={'no':'按距离推算来不及拆，不算失误','yes':'按距离推算时间够，是这一队回防或拆包慢了，不要怪到一个人头上','maybe':'够不够拆说不准，不要下结论'}[w['can']]
+        return f"T 方全灭后包还是炸了：全灭时离爆炸还有 {w['left']} 秒，活着的 CT："+'；'.join(f"{s.c(x['p'])} 在{x['place']}"+(f"，离包 {x['dist']} 米，" if x['dist'] is not None else '，')+('有钳子' if x['kit'] else '没钳子') for x in w['who'])+f"。{'有人开始拆过。' if w['tried'] else ''}拆包要 10 秒，有钳子 5 秒；{k}"
     def left_text(s,e): return f"，场上剩 {s.us} {s.left[e['id']][0]} 对 {s.left[e['id']][1]}"+(f' {s.them}' if s.whole else '') if e['id'] in s.left else ''
     def tags(s,d):
         e=s.how.get((d['r'],d['v'],d['t'])) or {}; x=[z for z in ('穿烟','穿墙') if z in (e.get('ex') or [])]
@@ -118,7 +132,7 @@ class Book:
         if e['k']=='kill':
             if e['a'] is None or e['su']: return h+f"{c(e['v'])} 在{e['vp']}死亡（{e['w']}，非对手击杀）"+s.left_text(e)
             x=f"（{'、'.join(e['ex'])}）" if e['ex'] else ''
-            return h+f"{c(e['a'])}（{e['ap']}）用 {e['w']} 击杀 {c(e['v'])}（{e['vp']}）{x}"+(f"，{c(e['ass'])} 助攻" if e['ass'] is not None else '')+('，发生在回合结束后' if e['after'] else s.left_text(e))
+            return h+f"{c(e['a'])}（{e['ap']}）用 {e['w']} 击杀 {c(e['v'])}（{e['vp']}）{x}"+(f"，{c(e['ass'])} 助攻" if e['ass'] is not None else '')+('，发生在回合结束后' if e['after'] else s.left_text(e)+s.near_text(e))
         if e['k']=='nade':
             t=f"{c(e['a'])} 从{e['frm']}扔{NZ.get(e['type'],e['type'])}，落在{e['zone']}"; x=[]
             if e['type']=='flashbang':
@@ -147,15 +161,21 @@ class Book:
         if not L: return ''
         return f'我方本场 {sd} 方职责（程序按走位推算）：'+'；'.join(L)+'\n' if sd else '队友的职责（程序按走位推算）：\n'+'\n'.join(L)+'\n'
     def round(s,r,full=True):
-        my,en=s.side(r),s.side(r,False); b=r['before'] if s.my==0 else r['before'][::-1]
+        walk=s.load(r); my,en=s.side(r),s.side(r,False); b=r['before'] if s.my==0 else r['before'][::-1]
         L=[f"## 第 {r['n']} 回合：{s.us} {my}{'，'+s.them+' '+en if s.whole else ''}，开局比分 {s.us} {b[0]}:{b[1]} {s.them}，结果 {s.res(r)}（{r['reason']}）。程序判断的 T 方打法：{r['label']}"]
         for t in sorted(r['eco'],key=lambda t:t['side']!=my):
             L.append(f"{s.us if t['side']==my else s.them} {t['side']} 经济：{t['buy']}，全队装备 ${t['eq']}。"+'；'.join(f"{s.c(q['p'])} {q['w'] or '手枪'}{'+甲' if q['arm'] else ' 无甲'}，闪{q['u'][0]}烟{q['u'][1]}雷{q['u'][2]}火{q['u'][3]}"+(f"（{q['flag']}）" if q['flag'] else '') for q in t['pl']))
         L.append('存活队员站位（开局后秒数）：'+'；'.join(f"{k if '包' in k else k+'秒'} T[{'、'.join(f'{z}×{n}' for z,n in v['T'].items())}] CT[{'、'.join(f'{z}×{n}' for z,n in v['CT'].items())}]" for k,v in r['pos'].items()))
+        if walk: L.append('每个人的路线（到达点位的时刻，只是路过的不写）：'+'；'.join(f"{s.c(p)} "+'→'.join(f'{W.clock(s.m,r,t)} {z}' for t,z in walk[p]) for p in s.code if p in walk))
         L.append('事件：'); L+=[s.event(e) for e in r['ev']]
+        if r.get('wiped'): L.append(s.wiped_text(r))
         ds=[d for d in s.m['deaths'] if d['r']==r['n'] and (s.whole or s.P[d['v']]['team']==s.my)]
         if ds: L.append(('死亡' if s.whole else '我方死亡')+'的程序归因：'+'；'.join(f"{s.c(d['v'])} {d['clock']} 死于{d['pos']}：{s.tags(d)}"+s.notes(d) for d in ds))
         return '\n'.join(L)
+    def nofire_text(s,i):
+        L=MT.nofire(s.m,i)
+        if L is None: return '看见凶手却没开枪就阵亡：这场算不出来'
+        n=sum(d['info']['saw']>=500 for d in L); return f"看见凶手却没开枪就阵亡 {len(L)} 次（程序按视线推算，预瞄和反应不含这些）"+(f"，其中 {n} 次看见了 0.5 秒以上"+('' if n==len(L) else '，其余多半来不及反应')+('：'+'、'.join(f"R{d['r']} {d['clock']} 看见 {d['info']['saw']/1000:.1f} 秒" for d in L if d['info']['saw']>=500) if n and i==s.me else '') if L else '')
     def me_stats(s):
         if s.whole: return s.team_stats()
         p=s.P[s.me]; a,u,b=p['aim'],p['util'],p['basic']; A=[x for x in s.P]
@@ -166,7 +186,7 @@ class Book:
         L=[f"战绩 {b['k']}/{b['d']}/{b['a']}，ADR {b['adr']}，KAST {b['kast']}%，Rating 估算 {b['rating']}，首杀 {b['ok']} 首死 {b['od']}",
          f"T 方 {p['sides']['T']['basic']['k']}/{p['sides']['T']['basic']['d']} ADR {p['sides']['T']['basic']['adr']}；CT 方 {p['sides']['CT']['basic']['k']}/{p['sides']['CT']['basic']['d']} ADR {p['sides']['CT']['basic']['adr']}",
          '交火命中率% '+rk(lambda x:x['aim']['eng_acc']),'首发命中率% '+rk(lambda x:x['aim']['first_acc']),'急停合格率% '+rk(lambda x:x['aim']['stop_ok']),f"停稳时首发命中 {pc(a['acc_still'])}（{a['n_still']} 次），移动中 {pc(a['acc_move'])}（{a['n_move']} 次）",
-         '预瞄偏差（度，越小越好） '+rk(lambda x:x['aim']['cross'],True),f"其中水平 {pc(a['cross_h'],'')}，垂直 {pc(a['cross_v'],'')}，样本 {a['cross_n']}",'看到人到开枪（毫秒） '+rk(lambda x:x['aim']['react'],True),'看到人到首次命中（毫秒） '+rk(lambda x:x['aim']['ttd'],True),
+         '预瞄偏差（度，越小越好） '+rk(lambda x:x['aim']['cross'],True),f"其中水平 {pc(a['cross_h'],'')}，垂直 {pc(a['cross_v'],'')}，样本 {a['cross_n']}",'看到人到开枪（毫秒） '+rk(lambda x:x['aim']['react'],True),'看到人到首次命中（毫秒） '+rk(lambda x:x['aim']['ttd'],True),s.nofire_text(s.me),
          '步枪连射各段命中：'+'，'.join(f"{z['k']} {pc(z['acc'])}（{z['n']} 发）" for z in a['spray'] if z['n']),'各距离：'+'，'.join(f"{z['k']} 命中 {pc(z['acc'])}（{z['shots']} 发）杀{z['kills']} 死{z['deaths']}" for z in a['dist'] if z['shots'] or z['kills'] or z['deaths']),
          f"闪光 {u['flash']} 颗，有效 {u['fl_good']} 颗，致盲敌人 {u['fl_en']} 人次，致盲队友 {u['fl_tm']} 人次，闪后被击杀 {u['fl_kill']}；手雷 {u['he']} 颗，平均每颗 {u['he_avg']} 伤害；火 {u['fire']} 颗，平均每颗 {u['fire_avg']} 伤害；烟 {u['smoke']} 颗；每次死亡平均剩余道具 ${u['unused_avg']}",
          f"附近队友阵亡 {b['tr_op']} 次，你 5 秒内补掉 {b['tr_me']} 次；你阵亡后被补 {b['traded']} 次，没人补 {b['untraded']} 次",
@@ -198,7 +218,7 @@ class Book:
         L.append('每个人的数据：')
         for i in s.code:
             p=s.P[i]; a,u,b=p['aim'],p['util'],p['basic']
-            L.append(f"{c(i)}：T 方 {p['sides']['T']['basic']['k']}/{p['sides']['T']['basic']['d']}，CT 方 {p['sides']['CT']['basic']['k']}/{p['sides']['CT']['basic']['d']}；交火命中 {pc(a['eng_acc'])}，急停合格 {pc(a['stop_ok'])}，预瞄偏差 {pc(a['cross'],' 度')}（样本 {a['cross_n']}），看到人到开枪 {pc(a['react'],' 毫秒')}（样本 {a['react_n']}）；有效闪光 {u['fl_good']}/{u['flash']}，闪白队友 {u['fl_tm']} 人次，每次阵亡剩余道具 ${u['unused_avg']}；附近队友阵亡 {b['tr_op']} 次、补掉 {b['tr_me']} 次，自己阵亡后被补 {b['traded']} 次、没人补 {b['untraded']} 次；死因 "
+            L.append(f"{c(i)}：T 方 {p['sides']['T']['basic']['k']}/{p['sides']['T']['basic']['d']}，CT 方 {p['sides']['CT']['basic']['k']}/{p['sides']['CT']['basic']['d']}；交火命中 {pc(a['eng_acc'])}，急停合格 {pc(a['stop_ok'])}，预瞄偏差 {pc(a['cross'],' 度')}（样本 {a['cross_n']}），看到人到开枪 {pc(a['react'],' 毫秒')}（样本 {a['react_n']}），{s.nofire_text(i)}；有效闪光 {u['fl_good']}/{u['flash']}，闪白队友 {u['fl_tm']} 人次，每次阵亡剩余道具 ${u['unused_avg']}；附近队友阵亡 {b['tr_op']} 次、补掉 {b['tr_me']} 次，自己阵亡后被补 {b['traded']} 次、没人补 {b['untraded']} 次；死因 "
               +('，'.join(f"{k} {n} 次" for k,n in p['death_tags'][:3]) or '没有死亡')+'；残局 '+('，'.join(f"R{z['r']} 1v{z['vs']} {'赢' if z['win'] else '输'}" for z in p['clutch']) or '无')+(('；经济 '+'，'.join(f"R{z['r']} {z['flag']}" for z in p['eco_flags'])) if p['eco_flags'] else ''))
         return '\n'.join(L)
     def table(s): return '\n'.join(f"{s.c(i)} {p['basic']['k']}/{p['basic']['d']}/{p['basic']['a']} ADR {p['basic']['adr']} KAST {p['basic']['kast']}% 首杀{p['basic']['ok']} 首死{p['basic']['od']} 闪白敌人{p['util']['fl_en']}" for i in s.code for p in [s.P[i]])
@@ -232,7 +252,7 @@ class Book:
                     txt=str(x.get('text') or x.get('detail') or x.get('what') or ''); good=list(dict.fromkeys(good)); said={s.idx[c] for c in re.findall(r'P(?:10|[1-9])(?!\d)',txt) if c in s.idx}
                     if isinstance(x.get('p'),int): said={x['p']}        # 逐人评价：依据里要有被评价的人
                     elif s.me is not None and re.search(r'你(?!们|方|说)',txt): said.add(s.me)
-                    seen=set().union(*[actors(s.ev[i])|s.by.get(i,set()) for i in good]) if good else set()
+                    seen=set().union(*[actors(s.ev[i])|s.by.get(i,set())|({q for q,_,_ in s.near.get(i,[])} if re.search(r'米|补|离|距|跟上|身边|附近',txt) else set()) for i in good]) if good else set()   # 说站位和补枪时，当时在场的队友也算
                     ghost=[n for n in re.findall(r'第\s*(\d+)\s*回合|(?<![A-Za-z])R(\d+)',txt) if int(n[0] or n[1]) not in s.rn]
                     note='没有给出可核对的事件' if not good else '引用了不存在的事件编号' if bad else '提到了不存在的回合' if ghost else '' if not said or said&seen else '引用的事件里没有你，要看回放确认' if said=={s.me} else '引用的事件里没有提到的选手'
                     x['evidence']=good; x['check']='weak' if note else 'ok'; x['check_note']=note; st[x['check']]+=1
@@ -396,9 +416,12 @@ target 必须比当前值更好，而且是一两场内能做到的幅度；3 �
 WHOLE_RULES=(('给玩家做复盘','给一整场比赛做复盘，看的人是教练，两队都要讲'),
  ('4. 选手只用代号（P1、P2……）称呼，复盘对象 {me} 称为“你”。','4. 选手只用代号（P1、P2……）称呼，两队只叫“A 队”“B 队”。这份分析不针对某个人，不要写“你”“我方”“敌方”“本队”。两队一视同仁，不替哪一边说话。'),
  ('17. 每个人的数字只属于那个人。写“你”的次数时，只用你自己那几行，不要拿队友职责里的数字。','17. 每个人的数字只属于那个人，每队的数字只属于那一队，不要张冠李戴。只有一场比赛，只能说“这场”，不能说成这队一贯如此。'))
+POS9=('9. 站位表只有人数、没有名字，不能据此说某个人在哪。某个人的位置只能从他自己的击杀、死亡、扔道具里看。',
+ '9. 某个人在哪，看“每个人的路线”、击杀事件末尾的“某某的队友”，和他自己的击杀、死亡、扔道具。事件末尾的米数是死者和队友的直线距离，隔着墙也会很近，不代表看得见，也不代表能马上赶到，不能只凭距离就怪队友没补。路线只写了点位，他面朝哪、在想什么、为什么过去，事实里没有，不要写。')
 def sysmsg(bk):
-    if not bk.whole: return SYS.replace('{me}',bk.c(bk.me))
-    t=SYS
+    S=SYS.replace(*POS9) if bk.rd else SYS
+    if not bk.whole: return S.replace('{me}',bk.c(bk.me))
+    t=S
     for a,b in WHOLE_RULES: t=t.replace(a,b)
     return t
 WROUND_FMT="""站在中立教练的角度分析这一回合，输出 json，格式：
@@ -486,8 +509,8 @@ def verdict_text(bk,vw=None):
     L.append('\n# 每回合'); sw={}
     for r,p,v in m['rswing']: sw.setdefault(r,[]).append((v,p))
     for r in m['rounds']:
-        x=sorted(sw.get(r['n'],[])); L.append(f"R{r['n']} {bk.res(r)}（{r['reason']}），{bk.us} {bk.side(r)}；{r['label']}；胜率影响最大 {bk.c(x[-1][1])} {x[-1][0]:+.2f}，最小 {bk.c(x[0][1])} {x[0][0]:+.2f}" if x else f"R{r['n']} {bk.res(r)}")
-    def ctx(r,t,a=512,b=320): return '\n'.join('    '+bk.event(e) for e in m['rounds'][r-1]['ev'] if t-a<=e['t']<=t+b and (e['k']!='nade' or e['en'] or e['tm'] or e['dmg'] or e['tdmg']))[:1400]
+        x=sorted(sw.get(r['n'],[])); bk.load(r); L.append((f"R{r['n']} {bk.res(r)}（{r['reason']}），{bk.us} {bk.side(r)}；{r['label']}；胜率影响最大 {bk.c(x[-1][1])} {x[-1][0]:+.2f}，最小 {bk.c(x[0][1])} {x[0][0]:+.2f}" if x else f"R{r['n']} {bk.res(r)}")+('；'+bk.wiped_text(r) if r.get('wiped') else ''))
+    def ctx(r,t,a=512,b=320): return '\n'.join('    '+bk.event(e) for e in m['rounds'][r-1]['ev'] if t-a<=e['t']<=t+b and (e['k']!='nade' or e['en'] or e['tm'] or e['dmg'] or e['tdmg']))[:1800]
     mine=sorted([b for b in m['blunders'] if P[b['p']]['team']==bk.my],key=lambda b:-b['sev'])[:13 if bk.whole else 18]; en=sorted([b for b in m['blunders'] if P[b['p']]['team']!=bk.my],key=lambda b:-b['sev'])[:13 if bk.whole else 7]
     L.append('\n# 下饭候选（程序按规则挑的，可能冤枉人）')
     def alive(b):
@@ -506,8 +529,8 @@ def verdict_text(bk,vw=None):
     L.append('\n# 高光候选')
     for h in m['highlights']: L.append(f"[{h['id']}] R{h['r']} {bk.c(h['p'])}（{bk.us if P[h['p']]['team']==bk.my else bk.them}）{h['text']}{guns(h)}，这回合胜率影响 {h['val']:+.2f}，事件 {'、'.join(h['ev'])}")
     return '\n'.join(L)
-async def run_verdict(cfg,m,me,store,save,prog,vw=None):
-    bk=Book(m,me,cfg.get('anon',True)); use=store.setdefault('usage',{}); prog(15,'整理证据'); s=sysmsg(bk).replace('6. 语气直接、不客套，也不贬低人。','6. '+STYLE.get(cfg.get('style'),STYLE['roast']))
+async def run_verdict(cfg,m,me,store,save,prog,vw=None,rd=None):
+    bk=Book(m,me,cfg.get('anon',True),rd); use=store.setdefault('usage',{}); prog(15,'整理证据'); s=sysmsg(bk).replace('6. 语气直接、不客套，也不贬低人。','6. '+STYLE.get(cfg.get('style'),STYLE['roast']))
     async with httpx.AsyncClient(timeout=httpx.Timeout(600,connect=20)) as cl:
         prog(30,'AI 正在断案'); o=await ask_json(cfg,cfg['model_match'],[{'role':'system','content':s},{'role':'user','content':verdict_text(bk,vw)+'\n\n'+verdict_fmt(bk)}],cl,use)
     B={b['id']:b for b in m['blunders']}; H={h['id']:h for h in m['highlights']}; R={v['p']:v for v in m['verdict']}; li=lambda k:[x for x in (o.get(k) or []) if isinstance(x,dict)]
@@ -566,9 +589,9 @@ async def run_op(cfg,m,me,store,rep,t,p):
         o=await ask_json(cfg,cfg['model_round'],[{'role':'system','content':s},{'role':'user','content':f"地图 {m['mapzh']}\n{bk.roster()}\n{facts}\n\n"+OP_FMT.replace('{who}',bk.c(p))}],cl,use)
     v=str(o.get('verdict','正常')); o['verdict']=next((x for x in('神仙操作','好操作','小失误','大失误','下饭','正常') if x in v),'正常'); bk.check(o,r['n'],facts); o.update(p=p,r=r['n'],t=t); return o
 
-async def run_match(cfg,m,me,store,save,prog,hw=''):
+async def run_match(cfg,m,me,store,save,prog,hw='',rd=None):
     """store: 已有结果，可续跑"""
-    bk=Book(m,me,cfg.get('anon',True)); use=store.setdefault('usage',{}); R=store.setdefault('rounds',{}); sem=asyncio.Semaphore(4); done=[len(R)]; n=len(m['rounds']); fails=[]
+    bk=Book(m,me,cfg.get('anon',True),rd); use=store.setdefault('usage',{}); R=store.setdefault('rounds',{}); sem=asyncio.Semaphore(4); done=[len(R)]; n=len(m['rounds']); fails=[]
     async with httpx.AsyncClient(timeout=httpx.Timeout(600,connect=20)) as cl:
         async def one(r):
             async with sem:
@@ -611,8 +634,8 @@ def present(m,me,store,anon=True):
     cnt(store.get('rounds')); cnt(store.get('match'))
     return dict(verdict=bk.names(store.get('verdict')) if store.get('verdict') else None,ops=bk.names(store.get('ops') or {}),rounds=bk.names(store.get('rounds') or {}),match=bk.names(store.get('match')) if store.get('match') else None,usage=store.get('usage'),checks=st,failed=store.get('failed',0),models=store.get('models'))
 
-async def chat(cfg,m,me,store,hist,q,use):
-    bk=Book(m,me,cfg.get('anon',True))
+async def chat(cfg,m,me,store,hist,q,use,rd=None):
+    bk=Book(m,me,cfg.get('anon',True),rd)
     s=sysmsg(bk).replace('8. 只输出 json。','8. 用简洁的中文直接回答，可以用短列表。在句子里引用事件编号，写成 [R5-12] 这样。不要输出 json。')
     ctx=bk.head()+f"\n\n# {'两队' if bk.whole else '你'}的数据\n"+bk.me_stats()+'\n'+bk.duties()+'\n# 每回合事实\n'+'\n\n'.join(bk.round(r) for r in m['rounds'])
     enc=encode(bk,q)

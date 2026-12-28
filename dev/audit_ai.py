@@ -15,7 +15,8 @@ def walk(x,path=''):
         for i,v in enumerate(x): yield from walk(v,f'{path}[{i}]')
 def audit(m,me,st,folder=None):
     """返回 [(类别, 位置, 说明)]"""
-    bk=llm.Book(m,me); L=[]; R={v['p']:{(q or {}).get('role') for q in (v.get('pos') or {}).values()} for v in m.get('verdict') or []}
+    rd=lambda n:json.loads(gzip.decompress((folder/'replay'/f'{n}.json.gz').read_bytes())) if folder and (folder/'replay'/f'{n}.json.gz').exists() else None
+    bk=llm.Book(m,me,rd=rd if folder else None); L=[]; R={v['p']:{(q or {}).get('role') for q in (v.get('pos') or {}).values()} for v in m.get('verdict') or []}
     full=bk.head()+'\n'+bk.me_stats()+'\n'+bk.duties()+'\n'.join(bk.round(r) for r in m['rounds'])
     parts=[(f'第 {n} 回合',copy.deepcopy(o),int(n),bk.head()+bk.duties()+bk.round(m['rounds'][int(n)-1])) for n,o in (st.get('rounds') or {}).items()]
     if st.get('match'): parts.append(('整场',copy.deepcopy(st['match']),None,full+'\n'.join(str(x['v']) for x in ([] if me<0 else llm.MT.options(m,me)))))

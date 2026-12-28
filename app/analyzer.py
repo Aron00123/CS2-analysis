@@ -12,8 +12,9 @@ import awpy
 from awpy import Demo
 import names as N
 import metrics as MT
+import where as W
 
-VERSION=7   # 7：道具事件多了 hits，写明每个人各受多少伤害
+VERSION=8   # 7：道具事件多了 hits，写明每个人各受多少伤害。8：T 全灭后包还是炸了，改成回合里的 wiped，不再算到一个人头上
 TR=64.0
 T='terrorist'; CT='counter-terrorist'
 SIDE={T:'T',CT:'CT'}
@@ -621,10 +622,6 @@ class Engine:
             for t in r['eco']['team']:
                 for q in t['pl']:
                     if q['flag'] and ('单独起' in q['flag'] or '没买，' in q['flag']): add(r['n'],r['fe'],q['p'],'经济不跟队',3,q['flag'])
-            if r['reason']=='target_bombed' and r['plant']:
-                i=s.ix(r['end']-32); T_=[p for p in range(s.P) if s.pside(p,r)=='T' and s.alive[p,i]]; C_=[p for p in range(s.P) if s.pside(p,r)=='CT' and s.alive[p,i]]
-                last=max((k['t'] for k in s.K if k['r']==r['n'] and s.pside(k['v'],r)=='T' and k['t']<=r['end']),default=None)
-                if not T_ and C_ and last: add(r['n'],last,C_[0],'T 全灭了包还是炸了',3,'T 方全灭时离爆炸还有 %.0f 秒，CT 还有 %d 人，没拆成%s'%((r['end']-last)/TR,len(C_),'' if any(s.A['has_defuser'][p,s.ix(last)] for p in C_) else '，活着的人都没有钳子'))
         # 同一人同一刻只留最严重的一条
         L.sort(key=lambda x:(-x['sev'],x['t'])); out=[]
         for x in L:
@@ -866,6 +863,9 @@ class Engine:
         sig='|'.join([s.map]+sorted(str(i) for i in s.ids)+[f"{r['fe']-s.R[0]['fe']}:{r['end']-r['fe']}:{r['win']}" for r in s.R]); mid=hashlib.sha1(sig.encode()).hexdigest()[:14]
         import datetime
         src=s.d.header.get('server_name') or ''
+        for r in rounds:   # T 全灭后包还是炸了：看时间够不够，是整队的事
+            q=dict(players=PL,rtime=s.rtime)
+            if W.lastT(q,r) is not None: r['wiped']=W.wiped(q,r,s.replay(r['n']))
         return dict(ver=VERSION,id=mid,map=s.map,mapzh=N.MAPS.get(s.map,s.map),server=src,score=s.score,ticks_rate=TR,rtime=s.rtime,players=PL,rounds=rounds,deaths=De,kills=Kl,trades=[dict(x) for x in s.TR],blunders=bl,highlights=hl,verdict=vd,rswing=[[r,p,round(v,3)] for (r,p),v in s.swr.items() if abs(v)>=.01],warn=s.warn,knife=bool(s.knife),
            gap=rd(100*s.gap,2),analyzed=datetime.datetime.now().isoformat(timespec='seconds'))
 

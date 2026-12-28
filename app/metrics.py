@@ -10,6 +10,10 @@ def _p(m,i): return m['players'][i]
 def _n(m,i): return max(1,_p(m,i)['basic']['rounds'])
 def _r(m,i,c): return round(c*24/_n(m,i),1)
 def _d(m,i): return [d for d in m['deaths'] if d['v']==i]
+def nofire(m,i,side=None):
+    """手里有枪、看见了凶手，却没对着他开过枪就阵亡的那几次。预瞄和反应只统计开了枪的交火，不含这些。整场都没有视线数据时返回 None"""
+    if not any(d['info'].get('saw') for d in m['deaths']): return None
+    return [d for d in _d(m,i) if d['info'].get('saw') and d['info'].get('shots')==0 and '切着刀或道具' not in d['tags'] and side in(None,d['side'])]
 def _v(m,i): return next((v for v in m.get('verdict') or [] if v['p']==i),None)
 # key: (名称, 越低越好, 单位, 是否需要参数, 取值函数)
 M={
