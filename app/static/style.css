@@ -62,3 +62,4 @@ dialog{border:0;border-radius:26px;background:color-mix(in srgb,var(--solid) 86%
 /* 照顾系统设置：减少透明度时用实色，减少动态效果时不动 */
 @media(prefers-reduced-transparency:reduce){#bar,.tabs,.sec,.drop,dialog,.pl{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}body::before{background:var(--bg)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.was{font-size:12.5px;margin:2px 0}.was summary{cursor:pointer;color:var(--ink2)}.was p{margin:4px 0}

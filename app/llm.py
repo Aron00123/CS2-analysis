@@ -1,7 +1,7 @@
 """DeepSeek（或任何 OpenAI 兼容接口）复盘。模型只看整理好的事实，每条结论都要带事件编号，由程序核对。"""
-import json, re, math, asyncio, time, datetime
+import json, re, math, asyncio, time, datetime, copy
 import httpx
-import metrics as MT, team, where as W
+import metrics as MT, team, where as W, claims
 
 DEFAULT=dict(base_url='https://api.deepseek.com',api_key='',model_round='deepseek-flash',model_match='deepseek-v4-pro',effort='high',anon=True,style='roast')
 # 每百万 token 美元价：(缓存命中, 未命中, 输出)，非高峰；高峰翻倍。2026-12 官网价，仅用于估算
@@ -134,7 +134,7 @@ class Book:
             x=f"（{'、'.join(e['ex'])}）" if e['ex'] else ''
             return h+f"{c(e['a'])}（{e['ap']}）用 {e['w']} 击杀 {c(e['v'])}（{e['vp']}）{x}"+(f"，{c(e['ass'])} 助攻" if e['ass'] is not None else '')+('，发生在回合结束后' if e['after'] else s.left_text(e)+s.near_text(e))
         if e['k']=='nade':
-            t=f"{c(e['a'])} 从{e['frm']}扔{NZ.get(e['type'],e['type'])}，落在{e['zone']}"; x=[]
+            t=f"{team.N[s.P[e['a']]['team']]+' ' if s.whole else ''}{c(e['a'])} 从{e['frm']}扔{NZ.get(e['type'],e['type'])}，落在{e['zone']}"; x=[]
             if e['type']=='flashbang':
                 en=[f"{c(p)} {d}秒" for p,d in e['en'] if d>=.5]; tm=[f"{'自己' if p==e['a'] else c(p)} {d}秒" for p,d in e['tm'] if d>=.5]
                 x.append('闪到敌人 '+'、'.join(en) if en else '没闪到敌人'); 
@@ -230,11 +230,18 @@ class Book:
         """给每个带 evidence 的结论打上核对结果；给了 facts（发给模型的事实原文）就再核对数字"""
         st=dict(ok=0,weak=0); known={v for v,_ in digits(facts)}; whole={round(v) for v in known}|{int(v) for v in known}
         def numbers(x):
-            bad=[]
+            sure,wrong,done=claims.check(s,x); [x.pop(k,None) for k in('claim_note','exact','loose')]; bad=[]; loose=set()
             for k in CLAIM:
                 for t in (x[k] if isinstance(x.get(k),list) else [x.get(k)]):
                     if isinstance(t,dict): t=t.get('text')
-                    if isinstance(t,str): bad+=[w for v,w in digits(t,True) if v not in known and not(v==int(v) and int(v) in whole) and w!='100%']
+                    if not isinstance(t,str): continue
+                    for v,w in digits(t,True):
+                        if any(claims.same(z,v) for z in sure) or w=='100%': continue
+                        elif v in known or (v==int(v) and int(v) in whole): loose.add(w)
+                        else: bad.append(w)
+            if wrong: x['claim_note']='；'.join(wrong)
+            if done: x['exact']=done
+            if loose: x['loose']=len(loose)
             x.pop('num_note',None)
             if bad: x['num_note']='、'.join(dict.fromkeys(bad))+' 在给 AI 的资料里没找到，可能是它自己算的或编的'
         def actors(e): 
@@ -256,7 +263,8 @@ class Book:
                     ghost=[n for n in re.findall(r'第\s*(\d+)\s*回合|(?<![A-Za-z])R(\d+)',txt) if int(n[0] or n[1]) not in s.rn]
                     note='没有给出可核对的事件' if not good else '引用了不存在的事件编号' if bad else '提到了不存在的回合' if ghost else '' if not said or said&seen else '引用的事件里没有你，要看回放确认' if said=={s.me} else '引用的事件里没有提到的选手'
                     x['evidence']=good; x['check']='weak' if note else 'ok'; x['check_note']=note; st[x['check']]+=1
-                for v in list(x.values()): walk(v)
+                for k,v in list(x.items()):
+                    if k not in('was','nums'): walk(v)
             elif isinstance(x,list): [walk(v) for v in x]
         walk(o); s.doubts(o); return st
     def leftover(s):
@@ -279,6 +287,13 @@ class Book:
                 for e in s.m['rounds'][r-1]['ev']:
                     if e['k']=='nade' and len(e.get('vict') or [])>1 and not any(n==e['dmg'] for _,n in e.get('hits') or []) and any(not re.search(r'合计|一共|总共|共|加起来|[两二三四五]人',z) and sum(v==s.me and '你' in z or bool(re.search(s.c(v)+r'(?!\d)',z)) for v in e['vict'])<2 for z in re.findall(r'[^。；]*(?<![\d.$])'+str(e['dmg'])+r' ?点? ?(?:伤害|血)[^。；]*',txt)): N.append(f"{e['dmg']} 伤害是 {len(e['vict'])} 个人加起来的，不是一个人")
             if E and '穿烟' in txt and any(e['k']=='kill' for _,e in E) and not any('穿烟' in (e.get('ex') or []) for _,e in E): N.append('引用的事件里没有穿烟击杀')
+            kl=[e for r in rs&s.rn for e in s.m['rounds'][r-1]['ev'] if e['k']=='kill']; C=r'(P(?:10|[1-9]))(?!\d)'; M=r'((?:P(?:10|[1-9])(?!\d)(?! ?(?:在|用|从|把|又|先|再|连|补|收|打|也|击杀|爆头|随后))(?:、| ?和 ?)?)+)'; KILL=r'(?:击杀|打死|杀掉|收掉|爆头)了? ?'; each=lambda t:re.findall(C,t)
+            for a,mid,b in [(a,mid,b) for a,mid,L in re.findall(C+r'([^，。；：、（P你]{0,14}?)'+KILL+M,txt) for b in each(L)] if kl else []:   # 谁杀了谁
+                if a in s.idx and b in s.idx and not re.search(r'被|没|未|想|要|能|可|去|补|刚|秒|的|和',mid) and not any(e['a']==s.idx[a] and e['v']==s.idx[b] for e in kl): 
+                    w=next((e for e in kl if e['v']==s.idx[b]),None); N.append(f'{a} 没有击杀 {b}'+(f"，{b} 是被 {s.c(w['a'])} 击杀的" if w and w['a'] is not None and len({e['a'] for e in kl if e['v']==s.idx[b]})==1 else ''))
+            for b in dict.fromkeys([b for L in re.findall(r'穿烟[^，。；、P你]{0,4}'+KILL+M,txt) for b in each(L)]+[b for L in re.findall(M+r' ?(?:依次|先后|都|也)?[^，。；、P]{0,14}被[^，。；、]{0,12}穿烟',txt) for b in each(L)]) if kl else []:   # 哪一次是穿烟
+                z=[e for e in kl if b in s.idx and e['v']==s.idx[b]]
+                if z and not any('穿烟' in (e.get('ex') or []) for e in z): N.append(f'{b} 这次阵亡不是穿烟')
             dt=[abs(a['t']-b['t'])/64 for i,(r,a) in enumerate(E) for q,b in E[i+1:] if r==q]
             if dt:
                 for n in re.findall(r'(?<!下包后)(?<!下包后 )(?<![\d.:])(\d+)\s*秒(?:之后|之前|以后|以前|后|前)',txt):
@@ -305,7 +320,7 @@ class Book:
             if 'pro' not in x and re.search(r'报点|沟通|语音|指挥',txt): N.append('录像里听不到报点和沟通')
             x.pop('fact_note',None)
             if N: x['fact_note']='；'.join(dict.fromkeys(N))
-        if isinstance(o,dict): one(o); [s.doubts(v) for v in o.values()]
+        if isinstance(o,dict): one(o); [s.doubts(v) for k,v in o.items() if k not in('was','nums')]
         elif isinstance(o,list): [s.doubts(v) for v in o]
     def judge(s,v):
         """断案里程序能判断的错：把别人的操作说成你、人数、手枪局、杀敌数、绕后、贴脸、没有依据的标签"""
@@ -418,6 +433,61 @@ WHOLE_RULES=(('给玩家做复盘','给一整场比赛做复盘，看的人是�
  ('17. 每个人的数字只属于那个人。写“你”的次数时，只用你自己那几行，不要拿队友职责里的数字。','17. 每个人的数字只属于那个人，每队的数字只属于那一队，不要张冠李戴。只有一场比赛，只能说“这场”，不能说成这队一贯如此。'))
 POS9=('9. 站位表只有人数、没有名字，不能据此说某个人在哪。某个人的位置只能从他自己的击杀、死亡、扔道具里看。',
  '9. 某个人在哪，看“每个人的路线”、击杀事件末尾的“某某的队友”，和他自己的击杀、死亡、扔道具。事件末尾的米数是死者和队友的直线距离，隔着墙也会很近，不代表看得见，也不代表能马上赶到，不能只凭距离就怪队友没补。路线只写了点位，他面朝哪、在想什么、为什么过去，事实里没有，不要写。')
+NOTES=('check_note','num_note','claim_note','fact_note'); FIXED=('b','h','p','verdict','type','metric','param','hw','round','level','style','models')+NOTES+('check','exact','loose','was')
+def spots(o,path=()):
+    """所有没通过核对的对象：[(路径, 对象)]"""
+    if isinstance(o,dict):
+        if o.get('check')=='weak' or any(o.get(k) for k in NOTES[1:]): yield path,o
+        for k,v in o.items():
+            if k not in('was','nums','usage'): yield from spots(v,path+(k,))
+    elif isinstance(o,list):
+        for i,v in enumerate(o): yield from spots(v,path+(i,))
+def at(o,path):
+    for k in path: o=o[k]
+    return o
+def own(x):
+    """一个对象里可以改写的内容：自己的文字、依据和数字，不含下一层，也不含编号和指标"""
+    return {k:v for k,v in x.items() if k not in FIXED and (k in('evidence','nums') or isinstance(v,str) or (isinstance(v,list) and v and all(isinstance(z,str) for z in v)))}
+FIX_FMT="""程序拿你上面的回答和录像数据核对，下面这几条没通过。只改这几条，输出 json，格式：
+{"fixes":[{"id":"1","new":{和原文一样的字段，写改好的内容}}]}
+- 按“问题”里写的去改。数字照抄资料，依据要引用真正支持这句话的事件，说的人要出现在依据的事件里。
+- 判断站不住就改成录像支持得了的说法，不要为了保留原来的判断去硬凑依据。原来说得对、只是没写清楚的，补清楚就行。
+- 没有列出来的条目不要动，也不要输出。
+"""
+async def refine(cfg,model,bk,msgs,o,recheck,cl,use,cap=12):
+    """核对 o；没通过的让模型改一次。改好的才换上，原文留在 was 里；改完还是不对就保留原文和提醒"""
+    raw=copy.deepcopy(o); recheck(o); L=list(spots(o))[:cap]
+    if not L: return o
+    ask=[]
+    for n,(p,x) in enumerate(L,1):
+        why='；'.join(x[k] for k in NOTES if x.get(k)); ids=[i for i in dict.fromkeys(re.findall(r'R\d+-\d+',json.dumps(own(at(raw,p)),ensure_ascii=False))) if i in bk.ev][:12]
+        ask.append(f"[{n}] 原文：{json.dumps(own(at(raw,p)),ensure_ascii=False)}\n问题：{why}"+(('\n它引用的事件：\n'+'\n'.join('  '+bk.event(bk.ev[i]) for i in ids)) if ids else ''))
+    try: r=await ask_json(cfg,model,msgs+[{'role':'assistant','content':json.dumps(raw,ensure_ascii=False)},{'role':'user','content':FIX_FMT+'\n'+'\n'.join(ask)}],cl,use)
+    except LLMError: return o   # 改写失败不影响已经有的结果
+    new={}
+    for f in r.get('fixes') if isinstance(r.get('fixes'),list) else []:
+        try: n=int(re.sub(r'\D','',str(f['id'])))
+        except (KeyError,ValueError,TypeError): continue
+        if not 1<=n<=len(L): continue
+        p=L[n-1][0]
+        a=own(at(raw,p)); b=f.get('new'); 
+        if not isinstance(b,dict): continue
+        c={k:v for k,v in b.items() if (k in a or k=='nums') and (isinstance(v,list) if k in('evidence','nums') else type(v) is type(a[k])) and (v or not a.get(k))}
+        if any(c.get(k,v)!=v for k,v in a.items() if k not in('evidence','nums')) or c.get('evidence',a.get('evidence'))!=a.get('evidence') or c.get('nums',a.get('nums'))!=a.get('nums'): new[p]={**a,**c}
+    if not new: return o
+    def put(ps):
+        z=copy.deepcopy(raw)
+        for p in ps:
+            x=at(z,p); x.update(copy.deepcopy(new[p]))
+            if 'pro' in x and 'con' in x: x['text']=x['pro']+x['con']
+        recheck(z); return z
+    z=put(new); good=[p for p in new if at(z,p).get('check')!='weak' and not any(at(z,p).get(k) for k in NOTES[1:])]
+    if not good: return o
+    z=put(good); 
+    for p in good:   # 原文和当时的问题留着，页面上可以点开看
+        a,b=own(at(raw,p)),new[p]; at(z,p)['was']=dict(why='；'.join(at(o,p)[k] for k in NOTES if at(o,p).get(k)),**{k:v for k,v in a.items() if k not in('evidence','nums') and b.get(k)!=v})
+    return z
+
 def sysmsg(bk):
     S=SYS.replace(*POS9) if bk.rd else SYS
     if not bk.whole: return S.replace('{me}',bk.c(bk.me))
@@ -532,7 +602,7 @@ def verdict_text(bk,vw=None):
 async def run_verdict(cfg,m,me,store,save,prog,vw=None,rd=None):
     bk=Book(m,me,cfg.get('anon',True),rd); use=store.setdefault('usage',{}); prog(15,'整理证据'); s=sysmsg(bk).replace('6. 语气直接、不客套，也不贬低人。','6. '+STYLE.get(cfg.get('style'),STYLE['roast']))
     async with httpx.AsyncClient(timeout=httpx.Timeout(600,connect=20)) as cl:
-        prog(30,'AI 正在断案'); o=await ask_json(cfg,cfg['model_match'],[{'role':'system','content':s},{'role':'user','content':verdict_text(bk,vw)+'\n\n'+verdict_fmt(bk)}],cl,use)
+        prog(30,'AI 正在断案'); msgs=[{'role':'system','content':s},{'role':'user','content':verdict_text(bk,vw)+'\n\n'+verdict_fmt(bk)+claims.rule(bk.whole)}]; o=await ask_json(cfg,cfg['model_match'],msgs,cl,use)
     B={b['id']:b for b in m['blunders']}; H={h['id']:h for h in m['highlights']}; R={v['p']:v for v in m['verdict']}; li=lambda k:[x for x in (o.get(k) or []) if isinstance(x,dict)]
     seen=set(); pl=[]
     for x in li('plays'):
@@ -542,14 +612,17 @@ async def run_verdict(cfg,m,me,store,save,prog,vw=None,rd=None):
             try: lv=min(5,max(1,int(x.get('level') or 3)))
             except Exception: lv=3
             pl.append(dict(b=b,level=lv,title=str(x.get('title','')),roast=str(x.get('roast','')),right=str(x.get('right',''))))
-    ev=lambda x:x.get('evidence') if isinstance(x.get('evidence'),list) else []; pid=lambda x:bk.idx.get(str(x.get('p','')).strip())
+    ev=lambda x:x.get('evidence') if isinstance(x.get('evidence'),list) else []; nu=lambda x:x.get('nums') if isinstance(x.get('nums'),list) else []; pid=lambda x:bk.idx.get(str(x.get('p','')).strip())
     vids={i for i,p in enumerate(bk.P) if ((vw or {}).get('players') or {}).get(p['id'])}
     out=dict(headline=str(o.get('headline','')),
-      players=[dict(p=pid(x),title=str(x.get('title','')),text=str(x.get('text','')),evidence=ev(x)) for x in li('players') if pid(x) is not None],
-      views=[dict(p=pid(x),verdict=next((q for q in('部分站得住','站不住','站得住') if q in str(x.get('verdict'))),'录像里看不出来'),pro=str(x.get('for','')),con=str(x.get('against','')),text=str(x.get('for',''))+str(x.get('against','')),evidence=ev(x)) for x in li('views') if pid(x) in vids],
+      players=[dict(p=pid(x),title=str(x.get('title','')),text=str(x.get('text','')),evidence=ev(x),nums=nu(x)) for x in li('players') if pid(x) is not None],
+      views=[dict(p=pid(x),verdict=next((q for q in('部分站得住','站不住','站得住') if q in str(x.get('verdict'))),'录像里看不出来'),pro=str(x.get('for','')),con=str(x.get('against','')),text=str(x.get('for',''))+str(x.get('against','')),evidence=ev(x),nums=nu(x)) for x in li('views') if pid(x) in vids],
       plays=sorted(pl,key=lambda x:-x['level']),cleared=[dict(b=str(x['b']),why=str(x.get('why',''))) for x in li('cleared') if x.get('b') in B and x['b'] not in seen],
       highlights=[dict(h=str(x['h']),title=str(x.get('title','')),text=str(x.get('text',''))) for x in li('highlights') if x.get('h') in H],style=cfg.get('style'))
-    bk.check(out,facts=verdict_text(bk)); bk.judge(out); store['verdict']=out; save()
+    facts=verdict_text(bk); prog(80,'核对数字和依据，有出入的让 AI 改一次')
+    def recheck(z): bk.check(z,facts=facts); bk.judge(z)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(600,connect=20)) as cl: store['verdict']=await refine(cfg,cfg['model_match'],bk,msgs,out,recheck,cl,use)
+    save()
 
 def moment(bk,rep,t,p):
     """把某一刻前后几秒整理成文字：站位、血量、武器、夹角、谁看见谁、开枪命中"""
@@ -586,8 +659,9 @@ async def run_op(cfg,m,me,store,rep,t,p):
     bk=Book(m,me,cfg.get('anon',True)); use=store.setdefault('usage',{}); r=m['rounds'][rep['n']-1]; s=sysmsg(bk).replace('6. 语气直接、不客套，也不贬低人。','6. '+STYLE.get(cfg.get('style'),STYLE['roast']))
     head=bk.round(r).split('存活队员站位')[0]+bk.duties(bk.side(r)); facts=f"{head}\n{moment(bk,rep,t,p)}"
     async with httpx.AsyncClient(timeout=httpx.Timeout(300,connect=20)) as cl:
-        o=await ask_json(cfg,cfg['model_round'],[{'role':'system','content':s},{'role':'user','content':f"地图 {m['mapzh']}\n{bk.roster()}\n{facts}\n\n"+OP_FMT.replace('{who}',bk.c(p))}],cl,use)
-    v=str(o.get('verdict','正常')); o['verdict']=next((x for x in('神仙操作','好操作','小失误','大失误','下饭','正常') if x in v),'正常'); bk.check(o,r['n'],facts); o.update(p=p,r=r['n'],t=t); return o
+        msgs=[{'role':'system','content':s},{'role':'user','content':f"地图 {m['mapzh']}\n{bk.roster()}\n{facts}\n\n"+OP_FMT.replace('{who}',bk.c(p))+claims.rule(bk.whole,r['n'])}]; o=await ask_json(cfg,cfg['model_round'],msgs,cl,use)
+        o=await refine(cfg,cfg['model_round'],bk,msgs,o,lambda z:bk.check(z,r['n'],facts),cl,use)
+    v=str(o.get('verdict','正常')); o['verdict']=next((x for x in('神仙操作','好操作','小失误','大失误','下饭','正常') if x in v),'正常'); o.update(p=p,r=r['n'],t=t); return o
 
 async def run_match(cfg,m,me,store,save,prog,hw='',rd=None):
     """store: 已有结果，可续跑"""
@@ -596,8 +670,8 @@ async def run_match(cfg,m,me,store,save,prog,hw='',rd=None):
         async def one(r):
             async with sem:
                 facts=bk.head()+'\n\n'+bk.duties(bk.side(r))+bk.round(r)
-                o=await ask_json(cfg,cfg['model_round'],[{'role':'system','content':sysmsg(bk)},{'role':'user','content':facts+'\n\n'+(WROUND_FMT if bk.whole else ROUND_FMT)}],cl,use)
-                bk.check(o,r['n'],facts); R[str(r['n'])]=o; done[0]+=1; save(); prog(int(85*done[0]/n),f'分析回合 {done[0]}/{n}')
+                msgs=[{'role':'system','content':sysmsg(bk)},{'role':'user','content':facts+'\n\n'+(WROUND_FMT if bk.whole else ROUND_FMT)+claims.rule(bk.whole,r['n'])}]; o=await ask_json(cfg,cfg['model_round'],msgs,cl,use)
+                o=await refine(cfg,cfg['model_round'],bk,msgs,o,lambda z:bk.check(z,r['n'],facts),cl,use); R[str(r['n'])]=o; done[0]+=1; save(); prog(int(85*done[0]/n),f'分析回合 {done[0]}/{n}')
         todo=[r for r in m['rounds'] if str(r['n']) not in R]
         if todo:   # 先跑一个，密钥或余额有问题能立刻报出来
             prog(int(85*done[0]/n),f'分析回合 {done[0]}/{n}'); await one(todo[0])
@@ -606,13 +680,15 @@ async def run_match(cfg,m,me,store,save,prog,hw='',rd=None):
         prog(88,'整场战术总结（这一步最久）')
         facts=bk.head()+f"\n\n# {'两队' if bk.whole else '你'}的数据\n"+bk.me_stats()+'\n'+bk.duties()+'\n# 每回合事实\n'+'\n\n'.join(bk.round(r) for r in m['rounds'])
         goals='' if bk.whole else '\n\n# 可检验指标（次数类已折算成每 24 回合）\n'+'\n'.join(f"{x['k']}{'｜参数 '+x['p'] if x['p'] else ''}：{x['label']}，当前 {x['v']}{x['u']}，{'越低越好' if x['low'] else '越高越好'}" for x in MT.options(m,me))+(('\n\n# 上次布置的作业\n'+hw) if hw else '')
-        txt=facts+'\n\n# 每回合初步分析（可能有错，以事实为准）\n'+'\n'.join(f"第{k}回合：{v.get('summary','')}"+''.join(f"｜问题：{f.get('text','')}" for k2 in('fix','a','b') for f in (v.get(k2) if isinstance(v.get(k2),list) else []) if isinstance(f,dict) and (k2=='fix' or f.get('better'))) for k,v in sorted(R.items(),key=lambda z:int(z[0])))+goals+'\n\n'+(WMATCH_FMT if bk.whole else MATCH_FMT)
-        o=await ask_json(cfg,cfg['model_match'],[{'role':'system','content':sysmsg(bk)},{'role':'user','content':txt}],cl,use)
+        txt=facts+'\n\n# 每回合初步分析（可能有错，以事实为准）\n'+'\n'.join(f"第{k}回合：{v.get('summary','')}"+''.join(f"｜问题：{f.get('text','')}" for k2 in('fix','a','b') for f in (v.get(k2) if isinstance(v.get(k2),list) else []) if isinstance(f,dict) and (k2=='fix' or f.get('better'))) for k,v in sorted(R.items(),key=lambda z:int(z[0])))+goals+'\n\n'+(WMATCH_FMT if bk.whole else MATCH_FMT)+claims.rule(bk.whole)
+        msgs=[{'role':'system','content':sysmsg(bk)},{'role':'user','content':txt}]; o=await ask_json(cfg,cfg['model_match'],msgs,cl,use)
         for x in (o.get('problems') or []) if not bk.whole else []:
             if isinstance(x,dict): x['hw']=MT.clean(m,me,str(x.get('metric') or ''),str(x.get('param') or ''),x.get('target'))
-        bk.check(o,facts=facts+goals)
-        for x in (o.get('problems') or [])+[x for k in 'ab' if isinstance(o.get(k),dict) for x in (o[k].get('problems') if isinstance(o[k].get('problems'),list) else [])]:
-            if isinstance(x,dict) and x.get('check')=='ok' and len({i.split('-')[0] for i in x['evidence']})<2: x.update(check='weak',check_note='只有一个回合的例子，还说不上反复出现')
+        def recheck(o):
+            bk.check(o,facts=facts+goals)
+            for x in (o.get('problems') or [])+[x for k in 'ab' if isinstance(o.get(k),dict) for x in (o[k].get('problems') if isinstance(o[k].get('problems'),list) else [])]:
+                if isinstance(x,dict) and x.get('check')=='ok' and len({i.split('-')[0] for i in x['evidence']})<2: x.update(check='weak',check_note='只有一个回合的例子，还说不上反复出现')
+        prog(95,'核对数字和依据，有出入的让 AI 改一次'); o=await refine(cfg,cfg['model_match'],bk,msgs,o,recheck,cl,use)
         store['match']=o; store['failed']=len(fails); store['at']=time.time(); store['models']=[cfg['model_round'],cfg['model_match']]; save()
 
 def ghosts(bk,o):
@@ -621,15 +697,15 @@ def ghosts(bk,o):
         if o.get('check_note')=='提到了不存在的回合':
             t=str(o.get('text') or o.get('detail') or o.get('what') or '')
             if not any(int(a or b) not in bk.rn for a,b in re.findall(r'第\s*(\d+)\s*回合|(?<![A-Za-z])R(\d+)',t)): o.update(check='ok',check_note='')
-        [ghosts(bk,v) for v in o.values()]
+        [ghosts(bk,v) for k,v in o.items() if k not in('was','nums')]
     elif isinstance(o,list): [ghosts(bk,v) for v in o]
 def present(m,me,store,anon=True):
-    bk=Book(m,me,anon); store=json.loads(json.dumps(store)); [bk.doubts(store.get(k)) for k in('rounds','match','verdict','ops')]; bk.judge(store.get('verdict')); ghosts(bk,store); st=dict(ok=0,weak=0,num=0)
+    bk=Book(m,me,anon); store=json.loads(json.dumps(store)); [bk.doubts(store.get(k)) for k in('rounds','match','verdict','ops')]; bk.judge(store.get('verdict')); ghosts(bk,store); st=dict(ok=0,weak=0,num=0,exact=0,loose=0,fixed=0)
     def cnt(x):
         if isinstance(x,dict):
-            st['num']+=bool(x.get('num_note') or x.get('fact_note'))
+            st['num']+=bool(x.get('num_note') or x.get('fact_note') or x.get('claim_note')); st['exact']+=x.get('exact') or 0; st['loose']+=x.get('loose') or 0; st['fixed']+=bool(x.get('was'))
             if x.get('check') in st: st[x['check']]+=1
-            [cnt(v) for v in x.values()]
+            [cnt(v) for k,v in x.items() if k not in('was','nums')]
         elif isinstance(x,list): [cnt(v) for v in x]
     cnt(store.get('rounds')); cnt(store.get('match'))
     return dict(verdict=bk.names(store.get('verdict')) if store.get('verdict') else None,ops=bk.names(store.get('ops') or {}),rounds=bk.names(store.get('rounds') or {}),match=bk.names(store.get('match')) if store.get('match') else None,usage=store.get('usage'),checks=st,failed=store.get('failed',0),models=store.get('models'))

@@ -10,7 +10,8 @@ ROLE=('突破位','潜伏位','狙击位','道具位','跟进补枪位')
 def walk(x,path=''):
     if isinstance(x,dict):
         yield path,x
-        for k,v in x.items(): yield from walk(v,f'{path}.{k}' if path else k)
+        for k,v in x.items():
+            if k not in('was','nums'): yield from walk(v,f'{path}.{k}' if path else k)
     elif isinstance(x,list):
         for i,v in enumerate(x): yield from walk(v,f'{path}[{i}]')
 def audit(m,me,st,folder=None):
@@ -33,6 +34,7 @@ def audit(m,me,st,folder=None):
         for p,x in walk(o):
             w=f'{name} {p}'.strip()
             if x.get('check')=='weak': L.append(('依据',w,x['check_note']))
+            if x.get('claim_note'): L.append(('数字',w,x['claim_note']))
             if x.get('num_note'): L.append(('数字',w,x['num_note']))
             if x.get('fact_note'): L.append(('说法',w,x['fact_note']))
             for k,t in x.items():
