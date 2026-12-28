@@ -206,6 +206,39 @@ def scenes(m):
     t('建议用他没有的道具会标出，说队友的、说别用的不标',all('没有烟' in note(f'{v} 阵亡',[no[1]],better=s) for s in(f'{v} 先用身上的烟封路',f'{v} 先扔烟')) and not any(note(f'{v} 阵亡',[no[1]],better=s) for s in(f'{v} 等队友的烟落下再进',f'{v} 不要用烟',f'{v} 先退回去')))
     a=[r for r in m['rounds'] if r['plant']]; b=[r for r in m['rounds'] if not r['plant']]; k=lambda s:note(s,[x for r in m['rounds'][:3] for x in r['ev'][:1]])
     t('一句话说好几个回合，逐个回合核对',a and b and f"第 {a[0]['n']} 回合其实下了包" in k(f"第{b[0]['n']}、{a[0]['n']}回合都没能进点") and not k(f"第{b[0]['n']}回合没能进点，第{a[0]['n']}回合下包后守住") and f"第 {b[0]['n']} 回合没有下包" in k(f"第{a[0]['n']}、{b[0]['n']}回合都在 {a[0]['site']} 点下包"))
+def scenes2(m):
+    """2026-12-28 第三次真实输出里误报和漏掉的写法"""
+    bk=llm.Book(m,-1); c=bk.c; bad=[]; n=dict(死者位置=0,闪光=0,补掉后=0,总结=0,时刻=0)
+    def note(s,E,**k): o=dict(text=s,evidence=[e['id'] for e in E],**k); bk.doubts(o); return o.get('fact_note','')
+    def want(kind,yes,s,E,has='',**k):
+        n[kind]+=1; z=note(s,E,**k)
+        if (not z or has not in z) if yes else z: bad.append((kind,E[0]['id'],s,z))
+    for r in m['rounds']:
+        K=[e for e in r['ev'] if e['k']=='kill' and e['a'] is not None and not e['su'] and not e['after']]
+        for e in K:
+            for w in(e['a'],e['v']):
+                for it,v in(('死者位置',e['vp']),('击杀者位置',e['ap'])):
+                    n['死者位置']+=1; g=lambda v:claims.check(bk,dict(nums=[dict(who=c(w),item=it,value=v,ev=e['id'])]))[1]
+                    if g(v) or not g('月球'): bad.append((e['id'],it,c(w)))
+            y=next((y for y in K if y['v']==e['a'] and y['t']>e['t'] and '穿烟' in y['ex']),None)
+            if y and '穿烟' not in e['ex']: want('补掉后',False,f"{c(e['a'])} 补掉 {c(e['v'])} 后又被 {c(y['a'])} 穿烟击杀",[e,y])
+        F=[e for e in r['ev'] if e['k']=='nade' and e['type']=='flashbang']
+        for e in F:
+            en=[p for p,d in e['en'] if d>=1]; tm=[(p,d) for p,d in e['tm'] if d>=.5 and p!=e['a']]
+            if not en or not tm or sum(x['a']==e['a'] for x in F)>1: continue
+            a,b,z=c(e['a']),c(tm[0][0]),c(en[0])
+            for s in(f"第{r['n']}回合 {a} 一颗闪同时闪到己方多人",f"{a} 的闪光闪到 {b}；1:01 {z} 到了别处",f"{a} 的闪光闪到己方 {b}，1:01 {z} 到了别处"): want('闪光',True,s,[e],'同时闪到对手')
+            want('闪光',False,f"{a} 的闪光闪到 {b}，也闪到 {z}（{e['id']}）。更好的做法是 {a} 的闪先等 {b} 退开",[e]); want('闪光',False,f"{a} 用火和闪光封住路口，{b} 在旁边架枪",[e])
+        q=r['winteam']; w,l='AB'[q],'AB'[1-q]; ct='A' if scene.side(r,0)=='CT' else 'B'; T='B' if ct=='A' else 'A'; E=[r['ev'][0]]; N=f"第{r['n']}回合"
+        first=next((e for e in r['ev'] if e['k']=='kill' and not e['after']),None); f='AB'[bk.P[first['v']]['team']]; o='B' if f=='A' else 'A'
+        want('总结',False,f'{N} {w} 队最后拿下，{f} 队先丢人',E); want('总结',True,f'{N} {l} 队连续得分',E,'赢的'); want('总结',True,f'{N} {o} 队先丢人',E,'先阵亡')
+        want('总结',False,f'{N} {ct} 队回防慢',E); want('总结',True,f'{N} {T} 队回防慢',E,'守包'); want('总结',True,f'{N} {ct} 队没有把握住',E,'CT 方',title='人数领先没下包')
+        want('总结',False,f'{N} {T} 队顶住 {ct} 队回防',E); want('总结',False,f'{N} {ct} 队拿下首杀',E)
+        for e in K[:3]:
+            if e['clock'].startswith('下包后'): continue
+            s=f"{c(e['a'])} 用枪击杀 {c(e['v'])}"; want('时刻',False,f"{e['clock']} {s}",[e]); want('时刻',True,f"下包后 99 秒 {s}",[e],'没有'); want('时刻',False,f"从 1:55 到 {e['clock']} {s}",[e])
+    t('第三次真实输出里的写法：说对不误报，说错能抓到 '+'、'.join(f'{k}{v}' for k,v in n.items()),not bad and n['总结'] and n['时刻'] and n['闪光'],bad[:6])
+    e=next(e for r in m['rounds'] for e in r['ev'] if e['k']=='kill' and e['a'] is not None and not e['su'] and not e['after']); t('建议里写“交火”不当成扔火',not any('火' in note(f"{c(e['v'])} 阵亡",[e],better=f'{c(p)} 与 {c(q)} 交火时，旁边的人同步拉出') for p in range(10) for q in range(10) if p!=q))
 async def settles(m):
     """总结写完查建议矛盾：只换建议文字，事实不动，写坏的一律不收"""
     bk=llm.Book(m,-1); k=[next(e['id'] for e in r['ev'] if e['k']=='kill') for r in m['rounds'][:2]]; src=dict(a=dict(problems=[dict(title='没人补枪',detail='事实',fix='倒下就退',drill='练补枪',evidence=k,was=dict(why='旧问题',detail='旧文字'))],t=dict(text='打法',advice='多打 A',evidence=k)),practice='x'); old=llm.ask_json; calls=[]
@@ -329,7 +362,7 @@ def main():
         m=json.loads(f.read_text(encoding='utf-8')); print('\n'+m['mapzh'],m['score'])
         if not (m.get('verdict') and 'tp' in m['verdict'][0]): print('跳过：旧版本解析的比赛'); continue
         for me in (m['verdict'][0]['p'],m['verdict'][-1]['p']): unit(m,me)
-        whole(m); places(f,m); numbers(f,m); asyncio.run(rewrite(m)); scenes(m); asyncio.run(settles(m))
+        whole(m); places(f,m); numbers(f,m); asyncio.run(rewrite(m)); scenes(m); scenes2(m); asyncio.run(settles(m))
         for me in range(len(m['players'])): quiz(f,m,me)
         asyncio.run(flow(f,m,m['verdict'][0]['p'])); asyncio.run(flow_all(f,m))
     versus(fs)

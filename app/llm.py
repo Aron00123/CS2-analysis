@@ -299,12 +299,12 @@ class Book:
                     K=[A[n]] if same else A
                     if any(e['a']==s.idx[a] and e['v']==s.idx[b] for e in kl for a in K): continue
                     w=next((e for e in kl if e['v']==s.idx[b]),None); N.append(f"{'、'.join(K)} 没有击杀 {b}"+(f"，{b} 是被 {s.c(w['a'])} 击杀的" if w and w['a'] is not None and len({e['a'] for e in kl if e['v']==s.idx[b]})==1 else ''))
-            for b in dict.fromkeys([b for L in re.findall(r'穿烟[^，。；、P你]{0,4}'+KILL+M,txt) for b in each(L)]+[b for L in re.findall(M+r' ?(?:依次|先后|都|也)?[^，。；、P]{0,14}被[^，。；、]{0,12}穿烟',txt) for b in each(L)]) if kl else []:   # 哪一次是穿烟
+            for b in dict.fromkeys([b for L in re.findall(r'穿烟[^，。；、P你]{0,4}'+KILL+M,txt) for b in each(L)]+[b for L in re.findall(r'(?<!击杀)(?<!击杀 )(?<!掉)(?<!掉 )(?<!死)(?<!死 )(?<!了)(?<!了 )'+M+r' ?(?:依次|先后|都|也)?[^，。；、P]{0,14}被[^，。；、]{0,12}穿烟',txt) for b in each(L)]) if kl else []:   # 哪一次是穿烟
                 z=[e for e in kl if b in s.idx and e['v']==s.idx[b]]
                 if z and not any('穿烟' in (e.get('ex') or []) for e in z): N.append(f'{b} 这次阵亡不是穿烟')
             dt=[abs(a['t']-b['t'])/64 for i,(r,a) in enumerate(E) for q,b in E[i+1:] if r==q]
             if dt:
-                for n in re.findall(r'(?<!下包后)(?<!下包后 )(?<![\d.:])(\d+)\s*秒(?:之后|之前|以后|以前|后|前)',txt):
+                for n in re.findall(r'(?<!下包后)(?<!下包后 )(?<!在)(?<!在 )(?<![\d.:])(\d+)\s*秒(?:之后|之前|以后|以前|后|前)',txt):
                     if not any(abs(d-int(n))<=1.5 for d in dt): N.append(f'“{n} 秒”和引用事件的时间差对不上')
             if re.search(r'贪枪|不换位|没换位|没有换位|(?:还|仍|继续)[^，。；]{0,4}(?:留|停|站|待)[^，。；]{0,2}在|原枪位|原地',txt) and (x.get('p',s.me)==s.me) and not s.whole:
                 gap=[min(z) for r in {r for r,_ in E} for d in [next((e['t'] for q,e in E if q==r and e['k']=='kill' and e['v']==s.me),None)] if d for z in [[(d-e['t'])/64 for q,e in E if q==r and e['k']=='kill' and e['a']==s.me and e['t']<d]] if z]
@@ -320,7 +320,7 @@ class Book:
                     if not re.search(r'P\d|「',z[1]) and s.mytrades() and (z[2],z[3]) not in s.mytrades(): N.append(f'“{z[2]} 次里补掉 {z[3]} 次”不是你的数字，可能是把队友的写成了你的')
             if s.whole:
                 if re.search(r'你|我方|敌方|本队',txt): N.append('整场分析不针对某个人，这里却写了“你”或“我方”，分不清说的是谁')
-                for n,q in re.findall(r'第\s*(\d+)\s*回合[^，。；、]{0,4}?([AB]) ?队(?:赢下|赢了|拿下|获胜|翻盘)',txt):
+                for n,q in re.findall(r'第\s*(\d+)\s*回合[^，。；、]{0,4}?([AB]) ?队(?:赢下|赢了|拿下(?!了?[^，。；]{0,5}(?:首杀|杀|人头|人数|优势|包点|点))|获胜|翻盘)',txt):
                     r=next((r for r in s.m['rounds'] if r['n']==int(n)),None)
                     if r and r['winteam']!='AB'.index(q): N.append(f'第 {n} 回合其实是{team.N[r["winteam"]]}赢的'.replace('是A','是 A').replace('是B','是 B'))
                 for q,z in re.findall(r'([AB]) ?队(?:的|选手|队员)? ?(P(?:10|[1-9]))(?!\d)',txt):
