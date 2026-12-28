@@ -134,7 +134,7 @@ def times(bk,R,t):
         def sec(c): z=re.findall(r'\d+',c); return (1,int(z[0])) if c.startswith('下包后') else (0,int(z[0])*60+int(z[1]))
         k=sec(x['c'])
         if not any(sec(flat(e['clock']))[0]==k[0] and abs(sec(flat(e['clock']))[1]-k[1])<=2 for e in L):
-            N.append(f"{re.sub(r'下包后(.+)秒',r'下包后 \1 秒',x['c'])} 没有 {x['a']} {v[0]}这件事，他{'击杀或阵亡' if kind[0]=='kill' else '扔道具'}的时刻是 "+'、'.join(e['clock'] for e in L[:6]))
+            at=re.sub(r'下包后(.+)秒',r'下包后 \1 秒',x['c']); N.append(f"{at} 没有 {x['a']} {v[0]}这件事，他{'击杀或阵亡' if kind[0]=='kill' else '扔道具'}的时刻是 "+'、'.join(e['clock'] for e in L[:6]))
     return N
 def items(bk,R,E,t,tip):
     """说阵亡时身上有、或建议他用某颗道具，要和他当时剩下的对得上"""
